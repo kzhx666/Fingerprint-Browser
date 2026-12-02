@@ -283,7 +283,7 @@ python kernel/verify_build.py --dll out/Default/chrome.dll
 │   ├── autosync.py            定时同步
 │   ├── account-sync.py        账号同步
 │   ├── sync-server.py         同步服务端
-│   ├── set-pref.py            写 Chromium pref（含 HMAC 重算）
+│   ├── set-pref.py            写 Chromium pref（不重算 HMAC，见下注）
 │   ├── make_portable_zip.py   便携版打包
 │   ├── manager.ps1            旧版 PowerShell 管理器（回退用）
 │   └── 账号同步.ps1
@@ -363,7 +363,8 @@ python scripts/backup.py restore --from 20261109-165000 --to 实例A --what book
 # 数据同步
 python scripts/sync-data.py --from A --to B,C --what all
 
-# 写 pref
+# 写 pref（不重算 Chromium 的 HMAC；对受保护 pref 的改动可能被 Chrome 重置，
+# 需要改受保护项时请用浏览器界面，或只改 webrtc. 这类不受 HMAC 保护的 pref）
 python scripts/set-pref.py --profile "<实例>\Data\Default" --set webrtc.ip_handling_policy disable_non_proxied_udp
 ```
 

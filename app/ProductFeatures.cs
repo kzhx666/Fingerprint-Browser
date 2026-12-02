@@ -145,16 +145,13 @@ public static class ProductFeatures
                     if (e.ValueKind == JsonValueKind.String) list.Add(e.GetString() ?? "");
                     else if (e.TryGetProperty("link", out var l)) list.Add(l.GetString() ?? "");
             if (list.Count == 0) return null;
-            var p = Path.Combine(Root, instanceName, "profile.json");
-            if (!File.Exists(p)) return null;
-            var j = JsonDocument.Parse(File.ReadAllText(p));
-            var d = new Dictionary<string, JsonElement>();
-            foreach (var pr in j.RootElement.EnumerateObject()) d[pr.Name] = pr.Value.Clone();
-            var cur = d.TryGetValue("proxy", out var c) ? c.GetString() ?? "" : "";
-            int idx = list.IndexOf(cur);
+            // Go through Store so the current plaintext proxy is compared and the
+            // new one is encrypted on disk (no plaintext password left behind).
+            var prof = Store.LoadProfile(instanceName);
+            int idx = list.IndexOf(prof.proxy ?? "");
             var next = list[(idx + 1) % list.Count];
-            d["proxy"] = JsonSerializer.SerializeToElement(next);
-            File.WriteAllText(p, JsonSerializer.Serialize(d, new JsonSerializerOptions { WriteIndented = true }));
+            prof.proxy = next;
+            Store.SaveProfile(instanceName, prof);
             Log("proxy.rotate", instanceName + " -> " + next.Substring(0, Math.Min(30, next.Length)));
             return next;
         }

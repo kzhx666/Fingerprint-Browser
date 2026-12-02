@@ -104,7 +104,23 @@ public static class Store
     public static void SaveConfig(AppConfig cfg) => Json.Write(Paths.ConfigFile, cfg);
 
     public static Profile LoadProfile(string name)
-        => Json.Read<Profile>(Paths.ProfileJson(name)) ?? new Profile { name = name };
+    {
+        var p = Json.Read<Profile>(Paths.ProfileJson(name)) ?? new Profile { name = name };
+        try
+        {
+            // Decrypt secrets on read. Decrypt() passes legacy plaintext
+            // through unchanged, so existing profiles keep working.
+            p.proxy = SecurityVault.Decrypt(p.proxy ?? "");
+            if (p.accounts is not null)
+                foreach (var a in p.accounts)
+                {
+                    a.PasswordMemo = SecurityVault.Decrypt(a.PasswordMemo ?? "");
+                    a.TwoFactorSecret = SecurityVault.Decrypt(a.TwoFactorSecret ?? "");
+                }
+        }
+        catch { }
+        return p;
+    }
 
     public static void SaveProfile(string name, Profile p)
     {
@@ -112,9 +128,25 @@ public static class Store
         if (v != null) throw new ArgumentException("实例名不合法: " + v);
         var dir = Paths.InstanceDir(name);
         if (!PathGuard.IsUnder(Paths.Root, dir)) throw new ArgumentException("越界路径");
-        p.name = name;
+        // Clone so callers keep plaintext in memory; disk holds ciphertext.
+        var onDisk = p.Clone();
+        onDisk.name = name;
+        try
+        {
+            if (!string.IsNullOrEmpty(onDisk.proxy))
+                onDisk.proxy = SecurityVault.Encrypt(onDisk.proxy);
+            if (onDisk.accounts is not null)
+                foreach (var a in onDisk.accounts)
+                {
+                    if (!string.IsNullOrEmpty(a.PasswordMemo))
+                        a.PasswordMemo = SecurityVault.Encrypt(a.PasswordMemo);
+                    if (!string.IsNullOrEmpty(a.TwoFactorSecret))
+                        a.TwoFactorSecret = SecurityVault.Encrypt(a.TwoFactorSecret);
+                }
+        }
+        catch { }
         Directory.CreateDirectory(dir);
-        Json.Write(Paths.ProfileJson(name), p);
+        Json.Write(Paths.ProfileJson(name), onDisk);
     }
 
     public static List<string> ListInstances()

@@ -33,10 +33,10 @@ Everything is under the manager's root folder (the folder holding
 
 | What | Where | Protection |
 | --- | --- | --- |
-| Instances, fingerprints, proxies, accounts, tags | `manager.json`, `profiles/*/profile.json` | plain JSON on disk |
-| Proxy node credentials (`host:port:user:pass`) | `_proxies/proxy_pool.json` | **plain JSON on disk** |
+| Instances, fingerprints, proxies, accounts, tags | `manager.json`, `profiles/*/profile.json` | plain JSON on disk (secrets within are encrypted — see below) |
+| Proxy node credentials (`host:port:user:pass`) | `_proxies/proxy_pool.json` | encrypted with DPAPI (Windows user-bound), plaintext only on non-Windows |
 | Browser profile data (cookies, history, saved passwords, extensions) | `profiles/*/Data/` (Chromium `user-data-dir`) | whatever Chromium itself uses; no additional encryption by this app |
-| Account notes and 2FA secrets attached to an instance | `profile.json` (`accounts`) | plain JSON on disk; encrypted by `SecurityVault` only if you set a master password and the field was written through it |
+| Instance proxy URI and account passwords / 2FA secrets | `profile.json` (`proxy`, `accounts.PasswordMemo`, `accounts.TwoFactorSecret`) | encrypted with DPAPI; decrypted transparently on read |
 | Sync server password hash + per-user salt | `sync-server.db` (SQLite) | PBKDF2-SHA256, 200,000 rounds, random 16-byte salt |
 | Sync bearer tokens | `sync-server.db` | random 32-byte URL-safe token; stored as-is |
 | Automation API token | `_api-token` | random 24-byte hex; Windows ACL restricted to the current user |

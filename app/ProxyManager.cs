@@ -54,7 +54,13 @@ public static class ProxyManager
         try
         {
             if (!File.Exists(PoolFile)) return new List<ProxyNode>();
-            return JsonSerializer.Deserialize<List<ProxyNode>>(File.ReadAllText(PoolFile)) ?? new List<ProxyNode>();
+            var pool = JsonSerializer.Deserialize<List<ProxyNode>>(File.ReadAllText(PoolFile))
+                       ?? new List<ProxyNode>();
+            // Decrypt secrets. Decrypt() passes legacy plaintext through
+            // unchanged, so existing pools keep working after the upgrade.
+            foreach (var n in pool)
+                n.Pass = SecurityVault.Decrypt(n.Pass);
+            return pool;
         }
         catch { return new List<ProxyNode>(); }
     }
@@ -65,8 +71,18 @@ public static class ProxyManager
         {
             var dir = Path.GetDirectoryName(PoolFile);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            // Clone so the in-memory objects keep plaintext passwords for
+            // immediate use (ToUri, testing) while disk holds only ciphertext.
+            var onDisk = pool.Select(n => new ProxyNode
+            {
+                Id = n.Id, Name = n.Name, Type = n.Type, Host = n.Host, Port = n.Port,
+                User = n.User, Pass = string.IsNullOrEmpty(n.Pass) ? "" : SecurityVault.Encrypt(n.Pass),
+                Group = n.Group, Region = n.Region, LatencyMs = n.LatencyMs, Alive = n.Alive,
+                LastChecked = n.LastChecked, FraudScore = n.FraudScore, Isp = n.Isp,
+                IsDatacenter = n.IsDatacenter, AssignedCount = n.AssignedCount,
+            }).ToList();
             var tmp = PoolFile + ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 6);
-            File.WriteAllText(tmp, JsonSerializer.Serialize(pool, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(onDisk, new JsonSerializerOptions { WriteIndented = true }));
             if (File.Exists(PoolFile)) File.Replace(tmp, PoolFile, null);
             else File.Move(tmp, PoolFile);
         }

@@ -222,7 +222,7 @@ public partial class EditDialog : Window
             MinWidth = 84,
             IsDefault = true
         };
-        save.Click += (_, _) => Save();
+        save.Click += async (_, _) => await SaveAsync(save);
         rightBar.Children.Add(cancel);
         rightBar.Children.Add(save);
         Grid.SetColumn(rightBar, 2);
@@ -266,7 +266,7 @@ public partial class EditDialog : Window
             var s = seg.Trim();
             if (s.Length == 0) continue;
             var hit = _nodes.FirstOrDefault(n => n.link == s || n.label == s || n.name == s);
-            lines.Add(hit?.label ?? s);
+            lines.Add(hit is not null ? hit.label : Store.NodeDisplayName(s));
         }
         return new TextBox
         {
@@ -333,13 +333,14 @@ public partial class EditDialog : Window
                     b.Click += h;
                     return b;
                 }
+                nodeBar.Children.Add(MiniBtn("拉取订阅", Subscribe_Click));
                 nodeBar.Children.Add(MiniBtn("从节点库多选", NodePool_Click));
                 nodeBar.Children.Add(MiniBtn("测试节点池", TestNodePool_Click));
                 nodeBar.Children.Add(MiniBtn("清空", (_, _) => Set("node", "")));
                 panel.Children.Add(nodeBar);
                 panel.Children.Add(new TextBlock
                 {
-                    Text = "支持多行粘贴节点链接或库内名称；断线时自动切换其余可用节点，代理端口永久固定。",
+                    Text = "可直接粘贴多条节点链接、库内名称或 http(s):// 订阅链接；节点池始终展示完整节点名称。",
                     FontSize = 11,
                     Foreground = (Brush)Application.Current.Resources["B_TextDim"],
                     TextWrapping = TextWrapping.Wrap,
@@ -418,8 +419,78 @@ public partial class EditDialog : Window
         else ((TextBox)c).Text = value;
     }
 
-    void Save()
+    static bool IsHttpUrl(string s)
+        => s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+        || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    string ResolveSegToLink(string seg)
     {
+        var hit = _nodes.FirstOrDefault(n => string.Equals(n.label, seg, StringComparison.Ordinal))
+               ?? _nodes.FirstOrDefault(n => string.Equals(n.name, seg, StringComparison.Ordinal));
+        return hit?.link ?? seg;
+    }
+
+    async Task SaveAsync(Button? saveBtn = null)
+    {
+        var rawBefore = Get("node");
+        var rawLines = rawBefore.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                                .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        var subUrls = rawLines.Where(IsHttpUrl).ToList();
+        if (subUrls.Count > 0)
+        {
+            if (saveBtn is not null) saveBtn.IsEnabled = false;
+            Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+            try
+            {
+                var expandedLabels = new List<string>();
+                foreach (var ln in rawLines)
+                {
+                    if (!IsHttpUrl(ln))
+                    {
+                        expandedLabels.Add(ln);
+                        continue;
+                    }
+                    var (rc, so, se) = await Task.Run(() =>
+                        Py.Run(Paths.NodeProxy, "nodes", "--action", "import", "--url", ln));
+                    if (rc != 0)
+                    {
+                        MessageBox.Show($"拉取订阅失败：\n\n{so}\n{se}", "订阅解析失败",
+                                        MessageBoxButton.OK, MessageBoxImage.Error);
+                        return;
+                    }
+                }
+                _nodes.Clear();
+                _nodes.AddRange(Store.LoadNodes());
+                var importedForUrl = _nodes.Where(n => subUrls.Contains(n.source ?? "", StringComparer.OrdinalIgnoreCase)).ToList();
+                if (importedForUrl.Count > 0)
+                {
+                    foreach (var n in importedForUrl)
+                        if (!expandedLabels.Contains(n.label, StringComparer.Ordinal))
+                            expandedLabels.Add(n.label);
+                    Set("node", string.Join(Environment.NewLine, expandedLabels));
+                    if (importedForUrl.Count > 5)
+                    {
+                        var pick = MessageBox.Show(
+                            $"订阅已解析并入库 {importedForUrl.Count} 个节点（均已保存完整名称）。\n\n" +
+                            "• 点「是」：从完整名称列表勾选本实例要使用的节点池\n" +
+                            "• 点「否」：将全部解析节点加入节点池并直接保存",
+                            "选择订阅节点", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                        if (pick == MessageBoxResult.Cancel) return;
+                        if (pick == MessageBoxResult.Yes)
+                        {
+                            NodePool_Click(this, new RoutedEventArgs());
+                            return;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                Mouse.OverrideCursor = null;
+                if (saveBtn is not null) saveBtn.IsEnabled = true;
+            }
+        }
+
         var r = Result;
         r.name = Get("name");
         r.seed = Get("seed");
@@ -448,7 +519,6 @@ public partial class EditDialog : Window
         r.mouseGestures = !string.Equals(Get("mouseGestures"), "off", StringComparison.OrdinalIgnoreCase);
         r.icon = _iconValue;
 
-        // 节点：库里的名字换成真链接，池逐段解析
         var raw = Get("node");
         if (raw.Length == 0) r.node = "";
         else
@@ -459,8 +529,7 @@ public partial class EditDialog : Window
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var seg in parts)
             {
-                var hit = _nodes.FirstOrDefault(n => n.label == seg || n.name == seg);
-                var link = hit?.link ?? seg;
+                var link = ResolveSegToLink(seg);
                 if (seen.Add(link)) resolved.Add(link);
             }
             r.node = string.Join("|", resolved);
@@ -493,41 +562,52 @@ public partial class EditDialog : Window
         menu.IsOpen = true;
     }
 
-    void Subscribe_Click(object sender, RoutedEventArgs e)
+    async void Subscribe_Click(object sender, RoutedEventArgs e)
     {
-        var url = InputDialog.Ask(this, "订阅链接", "粘贴订阅地址（http/https）", "");
+        var curLines = Get("node").Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                                  .Select(x => x.Trim()).ToList();
+        var preUrl = curLines.FirstOrDefault(IsHttpUrl) ?? "";
+        var url = InputDialog.Ask(this, "订阅链接", "粘贴订阅地址（支持 v2rayN Base64 与 Clash YAML，如 &flag=clash）", preUrl);
         if (string.IsNullOrWhiteSpace(url)) return;
+        url = url.Trim();
 
+        if (sender is Button btn) btn.IsEnabled = false;
         Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
         try
         {
-            var (c, so, se) = Py.Run(Paths.NodeProxy, "nodes", "--action", "import", "--url", url.Trim());
+            var (c, so, se) = await Task.Run(() =>
+                Py.Run(Paths.NodeProxy, "nodes", "--action", "import", "--url", url));
             if (c != 0)
             {
                 MessageBox.Show($"订阅失败：\n\n{so}\n{se}", "订阅", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
-            // 重新加载节点库并刷新下拉项
             _nodes.Clear();
             _nodes.AddRange(Store.LoadNodes());
-            if (_ctl.TryGetValue("node", out var ctl) && ctl is ComboBox cb)
+            var nonUrl = curLines.Where(l => !IsHttpUrl(l)).ToList();
+            var fromSub = _nodes.Where(n => string.Equals(n.source, url, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (nonUrl.Count != curLines.Count && fromSub.Count > 0)
             {
-                var cur = cb.Text;
-                cb.Items.Clear();
-                foreach (var n in _nodes) cb.Items.Add(n.label);
-                cb.Text = cur;
-                if (_nodes.Count > 0) cb.Text = _nodes[0].label;
+                foreach (var n in fromSub)
+                    if (!nonUrl.Contains(n.label, StringComparer.Ordinal)) nonUrl.Add(n.label);
+                Set("node", string.Join(Environment.NewLine, nonUrl));
             }
-            MessageBox.Show(so.Trim(), "订阅");
+            var r = MessageBox.Show($"{so.Trim()}\n\n是否立即打开节点选择窗口（按完整名称勾选故障转移池）？",
+                                    "订阅导入成功", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (r == MessageBoxResult.Yes) NodePool_Click(this, new RoutedEventArgs());
         }
-        finally { Mouse.OverrideCursor = null; }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+            if (sender is Button b2) b2.IsEnabled = true;
+        }
     }
 
     void NodePool_Click(object sender, RoutedEventArgs e)
     {
         if (_nodes.Count == 0)
         {
-            MessageBox.Show("节点库是空的。先点「订阅」拉一批。", "节点池",
+            MessageBox.Show("节点库是空的。先点「订阅」或「拉取订阅」导入节点。", "节点池",
                             MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -537,15 +617,15 @@ public partial class EditDialog : Window
         foreach (var seg in cur.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
             var s = seg.Trim();
-            if (s.Length == 0) continue;
+            if (s.Length == 0 || IsHttpUrl(s)) continue;
             var hit = _nodes.FirstOrDefault(n => n.link == s || n.label == s || n.name == s);
             curLabels.Add(hit?.label ?? s);
         }
 
         var win = new Window
         {
-            Title = "选择节点（可多选，按顺序组成节点池）",
-            Width = 620, Height = 560,
+            Title = $"选择节点（共 {_nodes.Count} 个，可搜索、多选组成故障转移节点池）",
+            Width = 760, Height = 600,
             Owner = this,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (Brush)Application.Current.Resources["B_Bg"],
@@ -555,8 +635,19 @@ public partial class EditDialog : Window
         };
 
         var g = new Grid { Margin = new Thickness(18) };
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var searchBox = new TextBox
+        {
+            Style = (Style)Application.Current.Resources["Input"],
+            Height = 34,
+            Margin = new Thickness(0, 0, 0, 10),
+            ToolTip = "输入关键词筛选节点完整名称（如 美国 / 日本 / 德国 / Reality / TUIC）",
+        };
+        Grid.SetRow(searchBox, 0);
+        g.Children.Add(searchBox);
 
         var lb = new ListBox
         {
@@ -566,51 +657,83 @@ public partial class EditDialog : Window
             SelectionMode = SelectionMode.Multiple,
             Foreground = (Brush)Application.Current.Resources["B_Text"]
         };
-        foreach (var n in _nodes)
+        ScrollViewer.SetHorizontalScrollBarVisibility(lb, ScrollBarVisibility.Auto);
+
+        var selectedSet = new HashSet<string>(curLabels, StringComparer.Ordinal);
+        void RenderItems(string kw)
         {
-            var item = new ListBoxItem
+            foreach (ListBoxItem existing in lb.Items)
             {
-                Content = n.label,
-                IsSelected = curLabels.Contains(n.label),
-                Padding = new Thickness(8, 6, 8, 6)
-            };
-            lb.Items.Add(item);
+                var lbl = existing.Content?.ToString() ?? "";
+                if (existing.IsSelected) selectedSet.Add(lbl);
+                else selectedSet.Remove(lbl);
+            }
+            lb.Items.Clear();
+            var k = (kw ?? "").Trim();
+            foreach (var n in _nodes)
+            {
+                if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
+                                 && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var item = new ListBoxItem
+                {
+                    Content = n.label,
+                    ToolTip = n.label,
+                    IsSelected = selectedSet.Contains(n.label),
+                    Padding = new Thickness(8, 6, 8, 6)
+                };
+                lb.Items.Add(item);
+            }
         }
-        Grid.SetRow(lb, 0);
+        RenderItems("");
+        searchBox.TextChanged += (_, _) => RenderItems(searchBox.Text);
+        Grid.SetRow(lb, 1);
         g.Children.Add(lb);
+
+        var footBar = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var leftTools = new StackPanel { Orientation = Orientation.Horizontal };
+        var bSelVis = GhostButton("全选当前", (_, _) =>
+        {
+            foreach (ListBoxItem it in lb.Items) it.IsSelected = true;
+        });
+        var bClear = GhostButton("清空已选", (_, _) =>
+        {
+            selectedSet.Clear();
+            foreach (ListBoxItem it in lb.Items) it.IsSelected = false;
+        });
+        leftTools.Children.Add(bSelVis);
+        leftTools.Children.Add(bClear);
+        footBar.Children.Add(leftTools);
 
         var bar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 14, 0, 0)
         };
-        var cancel = new Button
-        {
-            Content = "取消",
-            Style = (Style)Application.Current.Resources["Btn"],
-            MinWidth = 84,
-            Margin = new Thickness(0, 0, 8, 0)
-        };
-        cancel.Click += (_, _) => win.Close();
+        var cancel = GhostButton("取消", (_, _) => win.Close());
         var ok = new Button
         {
             Content = "确定",
             Style = (Style)Application.Current.Resources["BtnPrimary"],
-            MinWidth = 84
+            MinWidth = 90
         };
         ok.Click += (_, _) =>
         {
-            var picked = lb.SelectedItems.Cast<ListBoxItem>()
-                           .Select(x => x.Content?.ToString() ?? "")
-                           .Where(x => x.Length > 0).ToList();
+            foreach (ListBoxItem existing in lb.Items)
+            {
+                var lbl = existing.Content?.ToString() ?? "";
+                if (existing.IsSelected) selectedSet.Add(lbl);
+                else selectedSet.Remove(lbl);
+            }
+            var picked = _nodes.Where(n => selectedSet.Contains(n.label)).Select(n => n.label).ToList();
             Set("node", string.Join(Environment.NewLine, picked));
             win.Close();
         };
         bar.Children.Add(cancel);
         bar.Children.Add(ok);
-        Grid.SetRow(bar, 1);
-        g.Children.Add(bar);
+        footBar.Children.Add(bar);
+        Grid.SetRow(footBar, 2);
+        g.Children.Add(footBar);
 
         win.Content = g;
         win.ShowDialog();
@@ -628,7 +751,7 @@ public partial class EditDialog : Window
             return;
         }
         var spec = string.Join("|", parts.Select(seg =>
-            _nodes.FirstOrDefault(n => n.label == seg || n.name == seg)?.link ?? seg));
+            IsHttpUrl(seg) ? seg : ResolveSegToLink(seg)));
 
         if (sender is Button btn) btn.IsEnabled = false;
         try

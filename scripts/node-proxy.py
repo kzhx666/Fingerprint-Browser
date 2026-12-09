@@ -297,6 +297,24 @@ def build_outbound(node):
             ob["transport"] = {"type": "grpc", "service_name": q.get("serviceName", "")}
         return ob
 
+    if node.startswith("anytls://"):
+        u = urllib.parse.urlparse(node)
+        q = qs(u.query)
+        pw = urllib.parse.unquote(u.password or u.username or "")
+        ob = {"type": "anytls", "server": urllib.parse.unquote(u.hostname or ""),
+              "server_port": u.port or 443, "password": pw}
+        tls = {"enabled": True}
+        if q.get("sni"):
+            tls["server_name"] = q["sni"]
+        if q.get("insecure") in ("1", "true") or q.get("allowInsecure") in ("1", "true"):
+            tls["insecure"] = True
+        if q.get("alpn"):
+            tls["alpn"] = [x.strip() for x in q["alpn"].split(",") if x.strip()]
+        if q.get("fp"):
+            tls["utls"] = {"enabled": True, "fingerprint": q["fp"]}
+        ob["tls"] = tls
+        return ob
+
     if node.startswith(("socks5://", "socks://")):
         u = urllib.parse.urlparse(node)
         ob = {"type": "socks", "server": urllib.parse.unquote(u.hostname or ""),
@@ -307,7 +325,7 @@ def build_outbound(node):
             ob["password"] = urllib.parse.unquote(u.password)
         return ob
 
-    raise ValueError("不支持的节点类型（支持 vless/vmess/trojan/hysteria2/hy2/tuic/ss/socks5）")
+    raise ValueError("不支持的节点类型（支持 vless/vmess/trojan/hysteria2/hy2/tuic/ss/anytls/socks5）")
 
 
 # ------------------------------------------------------------------ 配置生成
@@ -695,7 +713,34 @@ def _sort_by_health(nodes):
 
 
 SUPPORTED_SCHEMES = ("vless://", "vmess://", "trojan://",
-                     "hysteria2://", "hy2://", "tuic://", "ss://")
+                     "hysteria2://", "hy2://", "tuic://", "ss://",
+                     "anytls://", "socks5://", "socks://")
+
+
+def extract_node_name(link):
+    """从节点链接提取完整的节点备注/名字（不截断）。"""
+    s = (link or "").strip()
+    if not s:
+        return ""
+    if "#" in s:
+        frag = s.rsplit("#", 1)[1].strip()
+        if frag:
+            try:
+                name = urllib.parse.unquote(frag).strip()
+                if name:
+                    return name
+            except Exception:
+                return frag
+    if s.lower().startswith("vmess://"):
+        try:
+            body = s[8:].split("#", 1)[0].strip()
+            v = json.loads(b64decode_maybe(body))
+            ps = str(v.get("ps") or "").strip()
+            if ps:
+                return ps
+        except Exception:
+            pass
+    return ""
 
 
 def _b64_try(text):
@@ -709,13 +754,247 @@ def _b64_try(text):
     return text
 
 
-def parse_subscription(body):
-    """从订阅内容里挑出我们支持的节点链接。"""
-    text = body
-    # 先试着整体 base64 解一次
-    decoded = _b64_try(body)
+def _qs_pair(params):
+    parts = []
+    for k, v in params:
+        if v is None or v == "":
+            continue
+        parts.append("%s=%s" % (k, urllib.parse.quote(str(v), safe="")))
+    return "&".join(parts)
+
+
+def _clash_proxy_to_uri(p):
+    """把 Clash YAML 中的一条 proxy dict 转成带完整 #名称 的标准节点链接。"""
+    if not isinstance(p, dict):
+        return None
+    t = str(p.get("type") or "").strip().lower()
+    name = str(p.get("name") or "").strip()
+    srv = str(p.get("server") or "").strip()
+    port = p.get("port")
+    if not t or not srv or not port:
+        return None
+    if ":" in srv and not srv.startswith("["):
+        srv = "[%s]" % srv
+    frag = ("#" + urllib.parse.quote(name, safe="")) if name else ""
+    insec = "1" if p.get("skip-cert-verify") else ""
+
+    if t == "vless":
+        uid = str(p.get("uuid") or "")
+        net = str(p.get("network") or "tcp")
+        q = [("type", net), ("encryption", "none")]
+        if p.get("flow"):
+            q.append(("flow", p["flow"]))
+        ro = p.get("reality-opts") or {}
+        if ro:
+            q.append(("security", "reality"))
+            if ro.get("public-key"):
+                q.append(("pbk", ro["public-key"]))
+            if ro.get("short-id"):
+                q.append(("sid", ro["short-id"]))
+        elif p.get("tls", True):
+            q.append(("security", "tls"))
+        else:
+            q.append(("security", "none"))
+        sni = p.get("servername") or p.get("sni")
+        if sni:
+            q.append(("sni", sni))
+        if p.get("client-fingerprint"):
+            q.append(("fp", p["client-fingerprint"]))
+        if insec:
+            q.append(("allowInsecure", "1"))
+        ws = p.get("ws-opts") or {}
+        if net == "ws" and ws:
+            if ws.get("path"):
+                q.append(("path", ws["path"]))
+            host = (ws.get("headers") or {}).get("Host")
+            if host:
+                q.append(("host", host))
+        gr = p.get("grpc-opts") or {}
+        if net == "grpc" and gr.get("grpc-service-name"):
+            q.append(("serviceName", gr["grpc-service-name"]))
+        xhttp = p.get("xhttp-opts") or {}
+        if net == "xhttp" and xhttp:
+            if xhttp.get("path"):
+                q.append(("path", xhttp["path"]))
+            if xhttp.get("host"):
+                q.append(("host", xhttp["host"]))
+            if xhttp.get("mode"):
+                q.append(("mode", xhttp["mode"]))
+        qs_s = _qs_pair(q)
+        return "vless://%s@%s:%s%s%s" % (uid, srv, port, ("?" + qs_s) if qs_s else "", frag), name
+
+    if t == "vmess":
+        ws = p.get("ws-opts") or {}
+        net = str(p.get("network") or "tcp")
+        obj = {
+            "v": "2",
+            "ps": name or ("%s:%s" % (srv, port)),
+            "add": str(p.get("server") or ""),
+            "port": str(port),
+            "id": str(p.get("uuid") or ""),
+            "aid": str(p.get("alterId", 0)),
+            "scy": str(p.get("cipher") or "auto"),
+            "net": net,
+            "type": "none",
+            "host": (ws.get("headers") or {}).get("Host", ""),
+            "path": ws.get("path", ""),
+            "tls": "tls" if p.get("tls") else "",
+            "sni": str(p.get("servername") or p.get("sni") or ""),
+        }
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        return "vmess://" + base64.b64encode(raw).decode("ascii") + frag, name
+
+    if t == "trojan":
+        pw = urllib.parse.quote(str(p.get("password") or ""), safe="")
+        q = []
+        if p.get("sni"):
+            q.append(("sni", p["sni"]))
+        if insec:
+            q.append(("allowInsecure", "1"))
+        net = str(p.get("network") or "")
+        if net:
+            q.append(("type", net))
+        ws = p.get("ws-opts") or {}
+        if net == "ws" and ws:
+            if ws.get("path"):
+                q.append(("path", ws["path"]))
+            host = (ws.get("headers") or {}).get("Host")
+            if host:
+                q.append(("host", host))
+        gr = p.get("grpc-opts") or {}
+        if net == "grpc" and gr.get("grpc-service-name"):
+            q.append(("serviceName", gr["grpc-service-name"]))
+        qs_s = _qs_pair(q)
+        return "trojan://%s@%s:%s%s%s" % (pw, srv, port, ("?" + qs_s) if qs_s else "", frag), name
+
+    if t == "hysteria2":
+        pw = urllib.parse.quote(str(p.get("password") or ""), safe="")
+        q = []
+        if p.get("sni"):
+            q.append(("sni", p["sni"]))
+        alpn = p.get("alpn")
+        if isinstance(alpn, list) and alpn:
+            q.append(("alpn", ",".join(str(x) for x in alpn)))
+        elif isinstance(alpn, str) and alpn:
+            q.append(("alpn", alpn))
+        if p.get("ports"):
+            q.append(("mport", str(p["ports"]).replace("/", ",")))
+        if insec:
+            q.append(("insecure", "1"))
+        qs_s = _qs_pair(q)
+        return "hysteria2://%s@%s:%s%s%s" % (pw, srv, port, ("?" + qs_s) if qs_s else "", frag), name
+
+    if t == "tuic":
+        uid = urllib.parse.quote(str(p.get("uuid") or ""), safe="")
+        pw = urllib.parse.quote(str(p.get("password") or ""), safe="")
+        q = []
+        if p.get("sni"):
+            q.append(("sni", p["sni"]))
+        if p.get("congestion-controller"):
+            q.append(("congestion_control", p["congestion-controller"]))
+        alpn = p.get("alpn")
+        if isinstance(alpn, list) and alpn:
+            q.append(("alpn", ",".join(str(x) for x in alpn)))
+        elif isinstance(alpn, str) and alpn:
+            q.append(("alpn", alpn))
+        if insec:
+            q.append(("allow_insecure", "1"))
+        qs_s = _qs_pair(q)
+        auth = ("%s:%s" % (uid, pw)) if pw else uid
+        return "tuic://%s@%s:%s%s%s" % (auth, srv, port, ("?" + qs_s) if qs_s else "", frag), name
+
+    if t == "ss":
+        cipher = str(p.get("cipher") or "")
+        pw = str(p.get("password") or "")
+        token = base64.urlsafe_b64encode(("%s:%s" % (cipher, pw)).encode("utf-8")).decode("ascii").rstrip("=")
+        return "ss://%s@%s:%s%s" % (token, srv, port, frag), name
+
+    if t == "anytls":
+        pw = urllib.parse.quote(str(p.get("password") or ""), safe="")
+        q = []
+        if p.get("sni"):
+            q.append(("sni", p["sni"]))
+        if p.get("client-fingerprint"):
+            q.append(("fp", p["client-fingerprint"]))
+        alpn = p.get("alpn")
+        if isinstance(alpn, list) and alpn:
+            q.append(("alpn", ",".join(str(x) for x in alpn)))
+        if insec:
+            q.append(("insecure", "1"))
+        qs_s = _qs_pair(q)
+        return "anytls://%s@%s:%s%s%s" % (pw, srv, port, ("?" + qs_s) if qs_s else "", frag), name
+
+    if t in ("socks5", "socks"):
+        user = str(p.get("username") or "")
+        pw = str(p.get("password") or "")
+        auth = ""
+        if user or pw:
+            auth = "%s:%s@" % (urllib.parse.quote(user, safe=""), urllib.parse.quote(pw, safe=""))
+        return "socks5://%s%s:%s%s" % (auth, srv, port, frag), name
+
+    return None
+
+
+def _parse_clash_yaml_entries(text):
+    """解析 Clash YAML 中的 proxies 列表，返回 [(link, name), ...]。"""
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return []
+    data = None
+    try:
+        data = yaml.safe_load(text)
+    except Exception:
+        lines = text.splitlines()
+        cuts = [i for i, ln in enumerate(lines) if re.match(r"^\s*-\s+name\s*:", ln)]
+        for idx in reversed(cuts):
+            try:
+                data = yaml.safe_load("\n".join(lines[:idx]))
+                if isinstance(data, dict) and data.get("proxies"):
+                    break
+            except Exception:
+                continue
+    if not isinstance(data, dict):
+        return []
+    proxies = data.get("proxies")
+    if not isinstance(proxies, list):
+        return []
+    out = []
+    for p in proxies:
+        res = _clash_proxy_to_uri(p)
+        if res:
+            out.append(res)
+    return out
+
+
+def parse_subscription_entries(body):
+    """从订阅内容里挑出节点及完整名称，返回 [(link, name), ...]。"""
+    text = body or ""
+    if "proxies:" in text and "://" not in _b64_try(text)[:200]:
+        clash_entries = _parse_clash_yaml_entries(text)
+        if clash_entries:
+            seen = set()
+            out = []
+            for link, nm in clash_entries:
+                if link not in seen:
+                    seen.add(link)
+                    out.append((link, nm))
+            return out
+
+    decoded = _b64_try(text)
     if "://" in decoded:
         text = decoded
+    if "proxies:" in text:
+        clash_entries = _parse_clash_yaml_entries(text)
+        if clash_entries:
+            seen = set()
+            out = []
+            for link, nm in clash_entries:
+                if link not in seen:
+                    seen.add(link)
+                    out.append((link, nm))
+            return out
+
     found = []
     for line in re.split(r"[\r\n]+", text):
         line = line.strip()
@@ -723,41 +1002,66 @@ def parse_subscription(body):
             continue
         low = line.lower()
         if any(low.startswith(s) for s in SUPPORTED_SCHEMES):
-            found.append(line)
-    # 去重保序
+            found.append((line, extract_node_name(line)))
     seen = set()
     out = []
-    for n in found:
-        if n not in seen:
-            seen.add(n)
-            out.append(n)
+    for link, nm in found:
+        if link not in seen:
+            seen.add(link)
+            out.append((link, nm))
     return out
 
 
+def parse_subscription(body):
+    """兼容旧接口：仅返回节点链接列表。"""
+    return [link for link, _ in parse_subscription_entries(body)]
+
+
 def _http_get(url, timeout, use_proxy):
+    ua = "clash-verge/v2.0.0" if "clash" in url.lower() else "KZProfileManager/1.0 (v2rayN compatible)"
+    curl_exe = shutil.which("curl.exe") or shutil.which("curl")
+    if curl_exe:
+        cmd = [curl_exe, "-fsSL", "--compressed", "--max-time", str(int(timeout)), "-A", ua]
+        if not use_proxy:
+            cmd += ["--noproxy", "*"]
+        cmd.append(url)
+        res = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW)
+        if res.returncode == 0 and res.stdout:
+            return res.stdout
+        err_msg = (res.stderr or b"").decode("utf-8", "replace").strip()
+        raise RuntimeError(err_msg or ("curl failed (rc=%d)" % res.returncode))
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "KZProfileManager/1.0 (v2rayN compatible)"})
+        headers={
+            "User-Agent": ua,
+            "Accept-Encoding": "gzip, deflate",
+        })
     if use_proxy:
         opener = urllib.request.build_opener()
     else:
-        # 不走系统代理直连（很多订阅站要直连才通）
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(req, timeout=timeout) as resp:
-        return resp.read()
+        raw = resp.read()
+        enc = (resp.headers.get("Content-Encoding") or "").lower()
+        if "gzip" in enc:
+            import gzip
+            raw = gzip.decompress(raw)
+        elif "deflate" in enc:
+            import zlib
+            raw = zlib.decompress(raw)
+        return raw
 
 
-def fetch_subscription(url, timeout=20):
-    """拉订阅并解析。返回 (节点列表, 原始字节数)。
-
-    订阅站有时要直连、有时要走系统代理，所以两种都试一遍，
-    把两次的失败原因都带出来，方便判断是网络问题还是地址问题。
-    """
+def fetch_subscription_entries(url, timeout=60):
+    """拉订阅并解析。返回 ([(link, name), ...], 原始字节数)。"""
     if not url.lower().startswith(("http://", "https://")):
         raise RuntimeError("订阅地址必须是 http(s)://")
     errors = []
     body = None
-    for use_proxy in (False, True):
+    modes = [False]
+    if urllib.request.getproxies():
+        modes.append(True)
+    for use_proxy in modes:
         try:
             body = _http_get(url, timeout, use_proxy)
             break
@@ -765,10 +1069,16 @@ def fetch_subscription(url, timeout=20):
             tag = "走系统代理" if use_proxy else "直连"
             errors.append("%s: %s" % (tag, e))
     if body is None:
-        raise RuntimeError("拉取失败（直连和代理都试过了）\n" + "\n".join(errors))
+        raise RuntimeError("拉取失败\n" + "\n".join(errors))
     text = body.decode("utf-8", "replace")
-    nodes = parse_subscription(text)
-    return nodes, len(body)
+    entries = parse_subscription_entries(text)
+    return entries, len(body)
+
+
+def fetch_subscription(url, timeout=60):
+    """兼容旧接口：返回 (节点列表, 原始字节数)。"""
+    entries, sz = fetch_subscription_entries(url, timeout)
+    return [link for link, _ in entries], sz
 
 
 # ---------------------------------------------------------------- 节点库
@@ -784,6 +1094,23 @@ def load_node_lib():
         return []
     if not isinstance(data, list):
         return []
+    dirty = False
+    for it in data:
+        if not isinstance(it, dict):
+            continue
+        link = it.get("link") or ""
+        cur_name = (it.get("name") or "").strip()
+        if not cur_name and link:
+            ext = extract_node_name(link)
+            if ext:
+                it["name"] = ext
+                it["label"] = node_label(link, ext)
+                dirty = True
+    if dirty:
+        try:
+            save_node_lib(data)
+        except Exception:
+            pass
     return data
 
 
@@ -795,26 +1122,64 @@ def save_node_lib(items):
 
 
 def node_label(link, name=""):
-    """给节点起个可读名字：名字 · 类型 主机:端口"""
+    """给节点起个可读名字：完整名字 · 类型 主机:端口"""
+    nm = (name or "").strip() or extract_node_name(link)
     try:
         ob = build_outbound(link)
         base = "%s %s:%s" % (ob.get("type"), ob.get("server"),
                              ob.get("server_port"))
     except Exception:
         base = link.split("://", 1)[0] + " (无法解析)"
-    return (name + " · " + base) if name else base
+    return (nm + " · " + base) if nm else base
+
+
+def node_add_many(entries, source=""):
+    """批量入库（单次读写），已存在且无名称的自动补全完整名字。返回 (新增数, 更新数, 总数)。"""
+    items = load_node_lib()
+    by_link = {it.get("link"): it for it in items if isinstance(it, dict) and it.get("link")}
+    added = 0
+    updated = 0
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    for link, raw_name in entries:
+        nm = (raw_name or "").strip() or extract_node_name(link)
+        if link in by_link:
+            ex = by_link[link]
+            if nm and not (ex.get("name") or "").strip():
+                ex["name"] = nm
+                ex["label"] = node_label(link, nm)
+                updated += 1
+            continue
+        entry = {
+            "name": nm,
+            "link": link,
+            "label": node_label(link, nm),
+            "type": link.split("://", 1)[0],
+            "source": source,
+            "added": now,
+        }
+        items.append(entry)
+        by_link[link] = entry
+        added += 1
+    if added or updated:
+        save_node_lib(items)
+    return added, updated, len(items)
 
 
 def node_add(link, name="", source=""):
-    """加入节点库，已存在则跳过。返回 (是否新增, 条目)。"""
+    """加入节点库，已存在则跳过（缺失名称时顺便补全）。返回 (是否新增, 条目)。"""
+    nm = (name or "").strip() or extract_node_name(link)
     items = load_node_lib()
     for it in items:
         if it.get("link") == link:
+            if nm and not (it.get("name") or "").strip():
+                it["name"] = nm
+                it["label"] = node_label(link, nm)
+                save_node_lib(items)
             return False, it
     entry = {
-        "name": name or "",
+        "name": nm,
         "link": link,
-        "label": node_label(link, name),
+        "label": node_label(link, nm),
         "type": link.split("://", 1)[0],
         "source": source,
         "added": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -848,7 +1213,19 @@ def resolve_node_spec(spec):
         parts = split_nodes(spec)
         resolved = []
         for p_ in parts:
-            resolved.append(resolve_node_spec(p_) if "://" not in p_ else p_)
+            low_p = p_.lower()
+            if low_p.startswith(("http://", "https://")):
+                try:
+                    entries, _ = fetch_subscription_entries(p_)
+                    if entries:
+                        node_add_many(entries, p_)
+                        resolved.extend(lk for lk, _ in entries)
+                except Exception:
+                    pass
+            elif "://" not in p_:
+                resolved.append(resolve_node_spec(p_))
+            else:
+                resolved.append(p_)
         return "|".join([r for r in resolved if r])
     items = load_node_lib()
     low = spec.lower()
@@ -1179,7 +1556,7 @@ def main():
                     print("节点库是空的。")
                     return 0
                 for i, it in enumerate(items, 1):
-                    print("%2d. %s" % (i, it.get("label") or it.get("link", "")[:60]))
+                    print("%2d. %s" % (i, it.get("label") or it.get("name") or it.get("link", "")))
                 return 0
             if a.action == "add":
                 if not a.link:
@@ -1200,16 +1577,13 @@ def main():
                     print("ERROR: 需要 --url", file=sys.stderr)
                     return 1
                 try:
-                    found, size = fetch_subscription(a.url)
+                    entries, size = fetch_subscription_entries(a.url)
                 except Exception as e:  # noqa: BLE001
                     print("ERROR: 拉取失败：%s" % e, file=sys.stderr)
                     return 1
-                added = 0
-                for n in found:
-                    ok, _ = node_add(n, "", a.url)
-                    if ok:
-                        added += 1
-                print("订阅 %d 个节点，新增 %d 个（其余已存在）" % (len(found), added))
+                added, updated, total = node_add_many(entries, a.url)
+                print("订阅 %d 个节点，新增 %d 个，补全名称 %d 个（库内共 %d 个）"
+                      % (len(entries), added, updated, total))
                 return 0
             if a.action == "pool":
                 idxs = [x.strip() for x in (a.indexes or "").split(",") if x.strip()]
@@ -1245,26 +1619,23 @@ def main():
             return 1
         if a.cmd == "subscribe":
             try:
-                nodes, size = fetch_subscription(a.url)
+                entries, size = fetch_subscription_entries(a.url)
             except Exception as e:  # noqa: BLE001
                 print("ERROR: 拉取订阅失败：%s" % e, file=sys.stderr)
                 return 1
+            nodes = [lk for lk, _ in entries]
             if not nodes:
                 print("ERROR: 订阅里没有找到支持的节点"
-                      "（vless/hysteria2/hy2/tuic/ss）", file=sys.stderr)
+                      "（vless/vmess/trojan/hysteria2/hy2/tuic/ss/anytls 或 Clash YAML）", file=sys.stderr)
                 return 1
             print("拉取成功：%d 字节，解析出 %d 个可用节点" % (size, len(nodes)))
-            for i, n in enumerate(nodes, 1):
+            for i, (n, nm) in enumerate(entries, 1):
                 kind = n.split("://", 1)[0]
-                print("  %2d. %-10s %s" % (i, kind, n[:70]))
-            added = 0
-            for n in nodes:
-                ok, _ = node_add(n, "", a.url)
-                if ok:
-                    added += 1
-            if added:
-                print("已入库 %d 个新节点（节点库共 %d 个）"
-                      % (added, len(load_node_lib())))
+                print("  %2d. %-10s %s" % (i, kind, nm or n))
+            added, updated, total = node_add_many(entries, a.url)
+            if added or updated:
+                print("已入库 %d 个新节点，补全名称 %d 个（节点库共 %d 个）"
+                      % (added, updated, total))
             if a.write:
                 pj = os.path.join(a.write, "profile.json")
                 prof = {}

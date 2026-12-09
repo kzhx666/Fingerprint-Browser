@@ -262,8 +262,114 @@ public static class Store
         return true;
     }
 
+    public static string ExtractNodeName(string link)
+    {
+        if (string.IsNullOrWhiteSpace(link)) return "";
+        var s = link.Trim();
+        var hash = s.LastIndexOf('#');
+        if (hash >= 0 && hash + 1 < s.Length)
+        {
+            var frag = s[(hash + 1)..].Trim();
+            if (frag.Length > 0)
+            {
+                try { return Uri.UnescapeDataString(frag).Trim(); }
+                catch { return frag; }
+            }
+        }
+        if (s.StartsWith("vmess://", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var body = s[8..].Split('#')[0].Trim();
+                int pad = (4 - body.Length % 4) % 4;
+                if (pad > 0) body += new string('=', pad);
+                var json = Encoding.UTF8.GetString(Convert.FromBase64String(body));
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("ps", out var ps))
+                {
+                    var v = (ps.GetString() ?? "").Trim();
+                    if (v.Length > 0) return v;
+                }
+            }
+            catch { }
+        }
+        return "";
+    }
+
+    public static string BuildNodeLabel(string link, string? name = null)
+    {
+        var nm = string.IsNullOrWhiteSpace(name) ? ExtractNodeName(link) : name.Trim();
+        var s = (link ?? "").Trim();
+        string basePart = "";
+        try
+        {
+            var scheme = s.Contains("://") ? s[..s.IndexOf("://", StringComparison.Ordinal)].ToLowerInvariant() : "";
+            var noFrag = s.Split('#')[0].Split('?')[0];
+            if (scheme == "vmess")
+            {
+                var body = noFrag[8..];
+                int pad = (4 - body.Length % 4) % 4;
+                if (pad > 0) body += new string('=', pad);
+                var json = Encoding.UTF8.GetString(Convert.FromBase64String(body));
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var add = doc.RootElement.TryGetProperty("add", out var aEl) ? aEl.GetString() : "";
+                var pt = doc.RootElement.TryGetProperty("port", out var pEl) ? pEl.ToString() : "";
+                if (!string.IsNullOrEmpty(add)) basePart = $"vmess {add}:{pt}";
+            }
+            else if (scheme.Length > 0)
+            {
+                var rest = noFrag[(scheme.Length + 3)..];
+                var at = rest.LastIndexOf('@');
+                var hostPort = at >= 0 ? rest[(at + 1)..] : rest;
+                var slash = hostPort.IndexOf('/');
+                if (slash >= 0) hostPort = hostPort[..slash];
+                if (hostPort.Length > 0) basePart = $"{scheme} {hostPort}";
+            }
+        }
+        catch { }
+        if (nm.Length > 0 && basePart.Length > 0) return $"{nm} · {basePart}";
+        if (nm.Length > 0) return nm;
+        return basePart.Length > 0 ? basePart : s;
+    }
+
+    public static string NodeDisplayName(string spec, Dictionary<string, string>? nodeByLink = null)
+    {
+        var s = (spec ?? "").Trim();
+        if (s.Length == 0) return "";
+        if (nodeByLink is not null && nodeByLink.TryGetValue(s, out var lbl) && !string.IsNullOrWhiteSpace(lbl))
+            return lbl;
+        return s.Contains("://") ? BuildNodeLabel(s) : s;
+    }
+
     public static List<NodeEntry> LoadNodes()
-        => Json.Read<List<NodeEntry>>(Paths.NodesFile) ?? new List<NodeEntry>();
+    {
+        var list = Json.Read<List<NodeEntry>>(Paths.NodesFile) ?? new List<NodeEntry>();
+        bool changed = false;
+        foreach (var n in list)
+        {
+            if (string.IsNullOrWhiteSpace(n.link)) continue;
+            if (string.IsNullOrWhiteSpace(n.name))
+            {
+                var ext = ExtractNodeName(n.link);
+                if (!string.IsNullOrEmpty(ext))
+                {
+                    n.name = ext;
+                    n.label = BuildNodeLabel(n.link, ext);
+                    changed = true;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(n.label))
+            {
+                n.label = BuildNodeLabel(n.link, n.name);
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            try { SaveNodes(list); } catch { }
+        }
+        return list;
+    }
 
     public static void SaveNodes(List<NodeEntry> nodes)
         => Json.Write(Paths.NodesFile, nodes);

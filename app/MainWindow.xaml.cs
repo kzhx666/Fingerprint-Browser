@@ -250,6 +250,13 @@ public partial class MainWindow : Window
 
     static long Num(string s) => long.TryParse(s, out var v) ? v : 0;
 
+    static string ShortNodeTitle(string spec, Dictionary<string, string> nodeByLink)
+    {
+        var full = Store.NodeDisplayName(spec, nodeByLink);
+        var dot = full.IndexOf(" · ", StringComparison.Ordinal);
+        return dot > 0 ? full[..dot] : full;
+    }
+
     static string ProxyText(Profile p, Dictionary<string, string> nodeByLink)
     {
         if (!string.IsNullOrEmpty(p.proxy)) return p.proxy;
@@ -257,12 +264,13 @@ public partial class MainWindow : Window
 
         var parts = p.node.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                           .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
-        if (parts.Count > 1) return $"自动切换 · {parts.Count} 节点";
+        if (parts.Count == 2)
+            return $"{ShortNodeTitle(parts[0], nodeByLink)} + {ShortNodeTitle(parts[1], nodeByLink)}";
+        if (parts.Count > 2)
+            return $"{ShortNodeTitle(parts[0], nodeByLink)} 等 {parts.Count} 节点 (自动)";
 
         var one = parts[0];
-        if (nodeByLink.TryGetValue(one, out var label)) return label;
-        var scheme = one.Contains("://") ? one[..one.IndexOf("://", StringComparison.Ordinal)] : one;
-        return scheme + " 节点";
+        return Store.NodeDisplayName(one, nodeByLink);
     }
 
     InstanceRow? Selected => Grid.SelectedItem as InstanceRow;
@@ -1699,13 +1707,27 @@ public partial class MainWindow : Window
         sb.AppendLine($"WebGL GPU   : {(string.IsNullOrWhiteSpace(p.fp_webgl) ? "自动匹配" : p.fp_webgl)}");
         sb.AppendLine($"时区 / 语言 : {(string.IsNullOrWhiteSpace(p.timezone) ? "自动" : p.timezone)} | {(string.IsNullOrWhiteSpace(p.lang) ? "自动" : p.lang)}");
         sb.AppendLine($"WebRTC 策略 : {Fingerprint.WebRtcPolicy(p)}");
-        var nodeCount = string.IsNullOrWhiteSpace(p.node) ? 0
-            : p.node.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Length;
-        var fixedPort = nodeCount > 0 ? Launcher.NodePortFor(sel.Name) : 0;
-        var netDesc = nodeCount > 1
-            ? $"{sel.ProxyDisplay} (固定端口 {fixedPort} · 故障自动切换)"
-            : (nodeCount == 1 ? $"{sel.ProxyDisplay} (固定端口 {fixedPort})" : sel.ProxyDisplay);
-        sb.AppendLine($"代理 / 出口 : {netDesc}");
+        var poolLinks = string.IsNullOrWhiteSpace(p.node)
+            ? new List<string>()
+            : p.node.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        var fixedPort = poolLinks.Count > 0 ? Launcher.NodePortFor(sel.Name) : 0;
+        if (poolLinks.Count > 1)
+        {
+            var libMap = Store.LoadNodes().Where(x => !string.IsNullOrEmpty(x.link))
+                              .ToDictionary(x => x.link, x => x.label, StringComparer.Ordinal);
+            sb.AppendLine($"代理 / 出口 : 故障自动切换 ({poolLinks.Count} 节点 · 固定端口 {fixedPort})");
+            foreach (var lk in poolLinks)
+                sb.AppendLine($"  • {Store.NodeDisplayName(lk, libMap)}");
+        }
+        else if (poolLinks.Count == 1)
+        {
+            sb.AppendLine($"代理 / 出口 : {sel.ProxyDisplay} (固定端口 {fixedPort})");
+        }
+        else
+        {
+            sb.AppendLine($"代理 / 出口 : {sel.ProxyDisplay}");
+        }
         sb.AppendLine($"断线熔断    : {(p.killSwitch ? "开启 (严禁直连)" : "关闭")} | 国内分流: {(p.cnBypass && !p.killSwitch ? "开启" : "关闭")}");
         sb.AppendLine($"鼠标手势    : {(p.mouseGestures ? "开启" : "关闭")} | 侧边栏: {(p.sidebar == "off" ? "隐藏" : "显示")}");
         sb.Append($"绑定账号/扩展: {p.accounts?.Count ?? 0} 个账号 · {p.extensionIds?.Count ?? 0} 个扩展");
@@ -1859,47 +1881,116 @@ public partial class MainWindow : Window
         GridNodes.ItemsSource = Store.LoadNodes();
     }
 
-    void BtnImportNodes_Click(object sender, RoutedEventArgs e)
+    async void BtnImportSub_Click(object sender, RoutedEventArgs e)
     {
-        var raw = InputDialog.AskMultiline(this, "批量导入代理节点链接",
-            "每行一条节点链接（支持 vless:// / vmess:// / trojan:// / ss:// / hy2:// / hysteria2:// / tuic://）：");
+        var url = InputDialog.Ask(this, "从订阅链接导入节点",
+            "粘贴订阅地址（支持 v2rayN Base64 与 Clash YAML，如 ?token=...&flag=clash）：", "");
+        if (string.IsNullOrWhiteSpace(url)) return;
+        url = url.Trim();
+
+        if (sender is Button btn) btn.IsEnabled = false;
+        Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+        SetStatus("正在拉取订阅并解析完整节点名称 …");
+        try
+        {
+            var (rc, so, se) = await Task.Run(() =>
+                Py.Run(Paths.NodeProxy, "nodes", "--action", "import", "--url", url));
+            RefreshNodeLibrary();
+            RefreshList();
+            if (rc == 0)
+            {
+                SetStatus(so.Trim());
+                MessageBox.Show(so.Trim(), "订阅导入成功", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                SetStatus("订阅拉取失败");
+                MessageBox.Show($"拉取失败：\n\n{so}\n{se}", "订阅导入", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+            if (sender is Button b2) b2.IsEnabled = true;
+        }
+    }
+
+    async void BtnImportNodes_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = InputDialog.AskMultiline(this, "批量导入代理节点或订阅链接",
+            "每行一条（支持 vless:// / vmess:// / trojan:// / ss:// / hy2:// / tuic:// / anytls://，也可直接填 http(s):// 订阅链接）：");
         if (string.IsNullOrWhiteSpace(raw)) return;
 
-        var existing = Store.LoadNodes();
-        var seen = new HashSet<string>(existing.Select(x => x.link ?? ""), StringComparer.Ordinal);
-        int added = 0, dup = 0;
-        var now = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+        var lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                       .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        var subUrls = lines.Where(l => l.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                                    || l.StartsWith("https://", StringComparison.OrdinalIgnoreCase)).ToList();
+        var directLinks = lines.Except(subUrls).Where(l => l.Contains("://")).ToList();
 
-        foreach (var lineRaw in raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        var subMsgs = new List<string>();
+        if (subUrls.Count > 0)
         {
-            var link = lineRaw.Trim();
-            if (!link.Contains("://")) continue;
-            if (seen.Contains(link)) { dup++; continue; }
-            var scheme = link[..link.IndexOf("://", StringComparison.Ordinal)].ToLowerInvariant();
-            string label = scheme.ToUpperInvariant() + " 节点";
-            var hashIdx = link.IndexOf('#');
-            if (hashIdx >= 0 && hashIdx + 1 < link.Length)
+            Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+            SetStatus($"正在拉取 {subUrls.Count} 个订阅链接 …");
+            try
             {
-                try { label = Uri.UnescapeDataString(link[(hashIdx + 1)..]).Trim(); }
-                catch { label = link[(hashIdx + 1)..].Trim(); }
+                foreach (var u in subUrls)
+                {
+                    var (rc, so, se) = await Task.Run(() =>
+                        Py.Run(Paths.NodeProxy, "nodes", "--action", "import", "--url", u));
+                    subMsgs.Add(rc == 0 ? $"✓ {so.Trim()}" : $"✗ {u}: {(so + se).Trim()}");
+                }
             }
-            existing.Add(new NodeEntry
-            {
-                name = label,
-                label = label,
-                link = link,
-                type = scheme,
-                source = "manual",
-                added = now
-            });
-            seen.Add(link);
-            added++;
+            finally { Mouse.OverrideCursor = null; }
         }
 
-        Store.SaveNodes(existing);
+        int added = 0, dup = 0;
+        var existing = Store.LoadNodes();
+        if (directLinks.Count > 0)
+        {
+            var byLink = existing.Where(x => !string.IsNullOrEmpty(x.link))
+                                 .ToDictionary(x => x.link, StringComparer.Ordinal);
+            var now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+            foreach (var link in directLinks)
+            {
+                var scheme = link[..link.IndexOf("://", StringComparison.Ordinal)].ToLowerInvariant();
+                var name = Store.ExtractNodeName(link);
+                var label = Store.BuildNodeLabel(link, name);
+                if (byLink.TryGetValue(link, out var ex))
+                {
+                    if (string.IsNullOrWhiteSpace(ex.name) && !string.IsNullOrEmpty(name))
+                    {
+                        ex.name = name;
+                        ex.label = label;
+                    }
+                    dup++;
+                    continue;
+                }
+                var entry = new NodeEntry
+                {
+                    name = name,
+                    label = label,
+                    link = link,
+                    type = scheme,
+                    source = "manual",
+                    added = now
+                };
+                existing.Add(entry);
+                byLink[link] = entry;
+                added++;
+            }
+            Store.SaveNodes(existing);
+        }
+
         RefreshNodeLibrary();
-        SetStatus($"节点导入完成：新增 {added} 个，跳过重复 {dup} 个");
-        MessageBox.Show($"节点导入完成！\n\n成功新增：{added} 个\n重复跳过：{dup} 个\n当前节点库总数：{existing.Count} 个", "节点库");
+        RefreshList();
+        var total = Store.LoadNodes().Count;
+        var summary = (subMsgs.Count > 0 ? string.Join("\n", subMsgs) + "\n\n" : "")
+                    + (directLinks.Count > 0 ? $"直链新增：{added} 个，跳过/补全：{dup} 个\n" : "")
+                    + $"当前节点库总数：{total} 个";
+        SetStatus($"节点导入完成 · 库内共 {total} 个节点");
+        MessageBox.Show(summary, "节点库");
     }
 
     void BtnDeleteNode_Click(object sender, RoutedEventArgs e)
@@ -1987,9 +2078,18 @@ public partial class MainWindow : Window
         root.Children.Add(cols);
 
         var leftCol = new DockPanel();
-        var lTitle = new TextBlock { Text = "1. 选择节点池成员（可多选）", Margin = new Thickness(0, 0, 0, 6), FontWeight = FontWeights.SemiBold };
+        var lTitle = new TextBlock { Text = "1. 选择节点池成员（支持搜索完整名字，可多选）", Margin = new Thickness(0, 0, 0, 6), FontWeight = FontWeights.SemiBold };
         DockPanel.SetDock(lTitle, Dock.Top);
         leftCol.Children.Add(lTitle);
+        var searchNode = new TextBox
+        {
+            Style = (Style)Application.Current.Resources["Input"],
+            Height = 30,
+            Margin = new Thickness(0, 0, 0, 6),
+            ToolTip = "输入关键词过滤节点名称 / 协议",
+        };
+        DockPanel.SetDock(searchNode, Dock.Top);
+        leftCol.Children.Add(searchNode);
         var lbNodes = new ListBox
         {
             SelectionMode = SelectionMode.Multiple,
@@ -1997,17 +2097,37 @@ public partial class MainWindow : Window
             BorderBrush = (Brush)Application.Current.Resources["B_Line"],
             Foreground = (Brush)Application.Current.Resources["B_Text"],
         };
+        ScrollViewer.SetHorizontalScrollBarVisibility(lbNodes, ScrollBarVisibility.Auto);
         var preSet = new HashSet<string>(prePickedLinks ?? new List<string>(), StringComparer.Ordinal);
-        foreach (var n in nodes)
+        void RenderAssignNodes(string kw)
         {
-            lbNodes.Items.Add(new ListBoxItem
+            foreach (ListBoxItem existing in lbNodes.Items)
             {
-                Content = n.label,
-                Tag = n.link,
-                IsSelected = preSet.Count > 0 && preSet.Contains(n.link),
-                Padding = new Thickness(8, 5, 8, 5),
-            });
+                if (existing.Tag is string lk && lk.Length > 0)
+                {
+                    if (existing.IsSelected) preSet.Add(lk);
+                    else preSet.Remove(lk);
+                }
+            }
+            lbNodes.Items.Clear();
+            var k = (kw ?? "").Trim();
+            foreach (var n in nodes)
+            {
+                if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
+                                 && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                lbNodes.Items.Add(new ListBoxItem
+                {
+                    Content = n.label,
+                    ToolTip = n.label,
+                    Tag = n.link,
+                    IsSelected = preSet.Count > 0 && preSet.Contains(n.link),
+                    Padding = new Thickness(8, 5, 8, 5),
+                });
+            }
         }
+        RenderAssignNodes("");
+        searchNode.TextChanged += (_, _) => RenderAssignNodes(searchNode.Text);
         leftCol.Children.Add(lbNodes);
         System.Windows.Controls.Grid.SetColumn(leftCol, 0);
         cols.Children.Add(leftCol);
@@ -2055,10 +2175,15 @@ public partial class MainWindow : Window
         var bApply = new Button { Content = "保存节点池", Style = (Style)Application.Current.Resources["BtnPrimary"], IsDefault = true };
         bApply.Click += (_, _) =>
         {
-            var pickedLinks = lbNodes.Items.OfType<ListBoxItem>()
-                                     .Where(i => i.IsSelected && i.Tag is string s && s.Length > 0)
-                                     .Select(i => (string)i.Tag)
-                                     .ToList();
+            foreach (ListBoxItem existing in lbNodes.Items)
+            {
+                if (existing.Tag is string lk && lk.Length > 0)
+                {
+                    if (existing.IsSelected) preSet.Add(lk);
+                    else preSet.Remove(lk);
+                }
+            }
+            var pickedLinks = nodes.Select(n => n.link).Where(lk => preSet.Contains(lk)).ToList();
             if (pickedLinks.Count == 0 && prePickedLinks is not null)
                 pickedLinks.AddRange(prePickedLinks);
             if (pickedLinks.Count == 0)

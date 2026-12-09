@@ -805,6 +805,8 @@
                             <Button x:Name="BtnAssignProxies" Content="自动分配" Style="{StaticResource Btn}" Click="BtnAssignProxies_Click"/>
                         </StackPanel>
                         <StackPanel x:Name="NodeLibActions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                            <Button Content="一键测速" Style="{StaticResource Btn}" Margin="0,0,8,0" Click="BtnSpeedtestNodes_Click"/>
+                            <Button Content="清理失效" Style="{StaticResource Btn}" Margin="0,0,8,0" Click="BtnPurgeDeadNodes_Click"/>
                             <Button Content="分配节点池到实例" Style="{StaticResource Btn}" Margin="0,0,8,0" Click="BtnAssignNodesToProfiles_Click"/>
                             <Button Content="从订阅链接导入" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0" Click="BtnImportSub_Click"/>
                             <Button Content="导入节点链接" Style="{StaticResource Btn}" Margin="0,0,8,0" Click="BtnImportNodes_Click"/>
@@ -842,11 +844,12 @@
                               CellStyle="{StaticResource GridCell}"
                               RowStyle="{StaticResource GridRow}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="节点完整名称 / 标签" Binding="{Binding label}" Width="3.2*"/>
-                            <DataGridTextColumn Header="协议" Binding="{Binding type}" Width="0.7*"/>
-                            <DataGridTextColumn Header="来源" Binding="{Binding source}" Width="1.2*"/>
-                            <DataGridTextColumn Header="链接" Binding="{Binding link}" Width="2.0*"/>
-                            <DataGridTextColumn Header="添加时间" Binding="{Binding added}" Width="1.1*"/>
+                            <DataGridTextColumn Header="节点完整名称 / 标签" Binding="{Binding label}" Width="3.0*"/>
+                            <DataGridTextColumn Header="延迟 / 状态" Binding="{Binding LatencyText}" Width="0.9*"/>
+                            <DataGridTextColumn Header="协议" Binding="{Binding type}" Width="0.65*"/>
+                            <DataGridTextColumn Header="来源" Binding="{Binding source}" Width="1.1*"/>
+                            <DataGridTextColumn Header="链接" Binding="{Binding link}" Width="1.8*"/>
+                            <DataGridTextColumn Header="添加时间" Binding="{Binding added}" Width="1.0*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>

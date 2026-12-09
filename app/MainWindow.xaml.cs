@@ -2016,6 +2016,53 @@ public partial class MainWindow : Window
         MessageBox.Show(summary, "节点库");
     }
 
+    static string FormatNodeDisplayWithSpeed(NodeEntry n)
+        => n.delayMs > 0
+            ? $"[{n.delayMs} ms] {n.label}"
+            : (!string.IsNullOrEmpty(n.status) ? $"[{n.status}] {n.label}" : n.label);
+
+    async void BtnSpeedtestNodes_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn) btn.IsEnabled = false;
+        Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+        SetStatus("正在并发测速全部节点（延迟低且可用的会自动排到最前面）…");
+        try
+        {
+            var (rc, so, se) = await Task.Run(() => Py.Run(Paths.NodeProxy, "nodes", "--action", "speedtest"));
+            RefreshNodeLibrary();
+            RefreshList();
+            var msg = (so + "\n" + se).Trim();
+            SetStatus(rc == 0 ? so.Trim() : "节点测速出错");
+            MessageBox.Show(msg, rc == 0 ? "节点库测速完成" : "测速失败",
+                            MessageBoxButton.OK, rc == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+            if (sender is Button b2) b2.IsEnabled = true;
+        }
+    }
+
+    void BtnPurgeDeadNodes_Click(object sender, RoutedEventArgs e)
+    {
+        var nodes = Store.LoadNodes();
+        int bad = nodes.Count(x => (x.delayMs is <= 0) || x.status == "超时" || x.status == "xhttp暂不支持" || x.status == "解析失败" || x.status == "协议不支持");
+        if (bad == 0)
+        {
+            MessageBox.Show("当前没有标记为失效/不支持的节点。\n\n请先点「一键测速」测出死节点后再清理。", "清理失效节点",
+                            MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (MessageBox.Show($"确定删除 {bad} 个测速超时 / 不支持的失效节点吗？\n\n（可用节点和未测节点都会保留）", "清理失效节点",
+                            MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        var (_, so, _) = Py.Run(Paths.NodeProxy, "nodes", "--action", "purge-dead");
+        RefreshNodeLibrary();
+        RefreshList();
+        SetStatus(so.Trim());
+        MessageBox.Show(so.Trim(), "清理完成", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
     void BtnDeleteNode_Click(object sender, RoutedEventArgs e)
     {
         if (GridNodes.SelectedItem is not NodeEntry sel)
@@ -2104,15 +2151,25 @@ public partial class MainWindow : Window
         var lTitle = new TextBlock { Text = "1. 选择节点池成员（支持搜索完整名字，可多选）", Margin = new Thickness(0, 0, 0, 6), FontWeight = FontWeights.SemiBold };
         DockPanel.SetDock(lTitle, Dock.Top);
         leftCol.Children.Add(lTitle);
+        var searchRow = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(searchRow, Dock.Top);
+        var onlyAliveChk = new CheckBox
+        {
+            Content = "只看可用",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+        };
+        DockPanel.SetDock(onlyAliveChk, Dock.Right);
+        searchRow.Children.Add(onlyAliveChk);
         var searchNode = new TextBox
         {
             Style = (Style)Application.Current.Resources["Input"],
             Height = 30,
-            Margin = new Thickness(0, 0, 0, 6),
             ToolTip = "输入关键词过滤节点名称 / 协议",
         };
-        DockPanel.SetDock(searchNode, Dock.Top);
-        leftCol.Children.Add(searchNode);
+        searchRow.Children.Add(searchNode);
+        leftCol.Children.Add(searchRow);
         var lbNodes = new ListBox
         {
             SelectionMode = SelectionMode.Single,
@@ -2194,13 +2251,14 @@ public partial class MainWindow : Window
             var k = (kw ?? "").Trim();
             foreach (var n in nodes)
             {
+                if (onlyAliveChk.IsChecked == true && !(n.delayMs > 0)) continue;
                 if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
                                  && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
                     continue;
                 int myIdx = lbNodes.Items.Count;
                 var chk = new CheckBox
                 {
-                    Content = n.label,
+                    Content = FormatNodeDisplayWithSpeed(n),
                     ToolTip = n.label,
                     Tag = n.link,
                     IsChecked = preSet.Contains(n.link),
@@ -2240,6 +2298,8 @@ public partial class MainWindow : Window
         }
         RenderAssignNodes("");
         searchNode.TextChanged += (_, _) => RenderAssignNodes(searchNode.Text);
+        onlyAliveChk.Checked += (_, _) => RenderAssignNodes(searchNode.Text);
+        onlyAliveChk.Unchecked += (_, _) => RenderAssignNodes(searchNode.Text);
         leftCol.Children.Add(lbNodes);
         System.Windows.Controls.Grid.SetColumn(leftCol, 0);
         cols.Children.Add(leftCol);

@@ -686,15 +686,25 @@ public partial class EditDialog : Window
         g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
+        var filterBar = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        Grid.SetRow(filterBar, 0);
+        var onlyAliveChk = new CheckBox
+        {
+            Content = "只看已测可用",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+        };
+        DockPanel.SetDock(onlyAliveChk, Dock.Right);
+        filterBar.Children.Add(onlyAliveChk);
         var searchBox = new TextBox
         {
             Style = (Style)Application.Current.Resources["Input"],
             Height = 34,
-            Margin = new Thickness(0, 0, 0, 10),
             ToolTip = "输入关键词筛选节点完整名称（如 美国 / 日本 / 德国 / Reality / TUIC）",
         };
-        Grid.SetRow(searchBox, 0);
-        g.Children.Add(searchBox);
+        filterBar.Children.Add(searchBox);
+        g.Children.Add(filterBar);
 
         var lb = new ListBox
         {
@@ -726,13 +736,17 @@ public partial class EditDialog : Window
             var k = (kw ?? "").Trim();
             foreach (var n in _nodes)
             {
+                if (onlyAliveChk.IsChecked == true && !(n.delayMs > 0)) continue;
                 if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
                                  && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
                     continue;
                 int myIdx = lb.Items.Count;
+                var disp = n.delayMs > 0
+                    ? $"[{n.delayMs} ms] {n.label}"
+                    : (!string.IsNullOrEmpty(n.status) ? $"[{n.status}] {n.label}" : n.label);
                 var chk = new CheckBox
                 {
-                    Content = n.label,
+                    Content = disp,
                     ToolTip = n.label,
                     Tag = n.label,
                     IsChecked = selectedSet.Contains(n.label),
@@ -774,6 +788,8 @@ public partial class EditDialog : Window
         }
         RenderItems("");
         searchBox.TextChanged += (_, _) => RenderItems(searchBox.Text);
+        onlyAliveChk.Checked += (_, _) => RenderItems(searchBox.Text);
+        onlyAliveChk.Unchecked += (_, _) => RenderItems(searchBox.Text);
         Grid.SetRow(lb, 1);
         g.Children.Add(lb);
 

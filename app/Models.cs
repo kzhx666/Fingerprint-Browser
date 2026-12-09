@@ -168,6 +168,14 @@ public sealed class NodeEntry
     public string type { get; set; } = "";
     public string source { get; set; } = "";
     public string added { get; set; } = "";
+    public int? delayMs { get; set; }
+    public string status { get; set; } = "";
+    public string testedAt { get; set; } = "";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string LatencyText => delayMs > 0
+        ? $"{delayMs} ms"
+        : (string.IsNullOrEmpty(status) ? "未测" : status);
 
     public override string ToString() => string.IsNullOrEmpty(label) ? link : label;
 }

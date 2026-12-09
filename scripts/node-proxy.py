@@ -17,6 +17,7 @@
 """
 import argparse
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -1198,6 +1200,191 @@ def node_remove(index):
     return gone
 
 
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def speedtest_node_lib(timeout_ms=4000, keyword=""):
+    """用 sing-box + clash_api 并发测速节点库（每次 120 个节点同进程并发），写回 delayMs/status/testedAt。"""
+    items = load_node_lib()
+    if not items:
+        print("节点库是空的。")
+        return 0
+    kind, exe = ensure_core(quiet=True)
+    if kind != "sing-box":
+        print("ERROR: 并发批量测速需要 sing-box 内核", file=sys.stderr)
+        return 1
+
+    kw = (keyword or "").strip().lower()
+    now = time.strftime("%m-%d %H:%M")
+    candidates = []
+    unsupported = 0
+    for idx, it in enumerate(items):
+        lbl = (it.get("label") or it.get("name") or "").lower()
+        lk = it.get("link") or ""
+        if kw and kw not in lbl and kw not in lk.lower():
+            continue
+        if "type=xhttp" in lk.lower() or "xhttp" in (it.get("type") or "").lower():
+            it["delayMs"] = -1
+            it["status"] = "xhttp暂不支持"
+            it["testedAt"] = now
+            unsupported += 1
+            continue
+        try:
+            ob = build_outbound(lk)
+            candidates.append((idx, ob))
+        except Exception:
+            it["delayMs"] = -1
+            it["status"] = "解析失败"
+            it["testedAt"] = now
+            unsupported += 1
+
+    alive_cnt = 0
+    dead_cnt = 0
+    wd = tempfile.mkdtemp(prefix="kz_st_")
+    try:
+        for b_start in range(0, len(candidates), 120):
+            batch = candidates[b_start:b_start + 120]
+            valid_batch = []
+            obs = []
+            for item_idx, ob in batch:
+                c = dict(ob)
+                tag = "n-%d" % item_idx
+                c["tag"] = tag
+                valid_batch.append((item_idx, tag, c))
+                obs.append(c)
+
+            inb_port = _free_port()
+            api_port = _free_port()
+            cfg = {
+                "log": {"level": "error"},
+                "inbounds": [{"type": "socks", "tag": "socks-in",
+                              "listen": "127.0.0.1", "listen_port": inb_port}],
+                "outbounds": obs + [{"type": "direct", "tag": "direct"}],
+                "experimental": {"clash_api": {"external_controller": "127.0.0.1:%d" % api_port}},
+            }
+            cfg_path = os.path.join(wd, "st.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f)
+            ok_chk, _ = _singbox_check_cfg(exe, cfg_path)
+            if not ok_chk:
+                # 退回逐个过滤坏配置
+                clean = []
+                for item_idx, tag, c in valid_batch:
+                    probe_p = os.path.join(wd, "one.json")
+                    with open(probe_p, "w", encoding="utf-8") as f:
+                        json.dump({"log": {"level": "error"}, "outbounds": [c]}, f)
+                    ok1, _ = _singbox_check_cfg(exe, probe_p)
+                    if ok1:
+                        clean.append((item_idx, tag, c))
+                    else:
+                        items[item_idx]["delayMs"] = -1
+                        items[item_idx]["status"] = "协议不支持"
+                        items[item_idx]["testedAt"] = now
+                        unsupported += 1
+                valid_batch = clean
+                if not valid_batch:
+                    continue
+                cfg["outbounds"] = [c for _, _, c in valid_batch] + [{"type": "direct", "tag": "direct"}]
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f)
+
+            proc = subprocess.Popen([exe, "run", "-c", cfg_path],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=NO_WINDOW)
+            try:
+                ready = False
+                for _ in range(30):
+                    if proc.poll() is not None:
+                        break
+                    try:
+                        _clash_get(api_port, "/proxies", timeout=1.0)
+                        ready = True
+                        break
+                    except Exception:
+                        time.sleep(0.15)
+                if not ready:
+                    for item_idx, _, _ in valid_batch:
+                        items[item_idx]["delayMs"] = 0
+                        items[item_idx]["status"] = "超时"
+                        items[item_idx]["testedAt"] = now
+                        dead_cnt += 1
+                    continue
+
+                def probe_tag(entry):
+                    item_idx, tag, _ = entry
+                    q_url = urllib.parse.quote("https://www.gstatic.com/generate_204", safe="")
+                    try:
+                        res = _clash_get(api_port, "/proxies/%s/delay?url=%s&timeout=%d"
+                                         % (urllib.parse.quote(tag, safe=""), q_url, timeout_ms),
+                                         timeout=(timeout_ms / 1000.0) + 2.0)
+                        d = int((res or {}).get("delay") or 0)
+                        return item_idx, d
+                    except Exception:
+                        return item_idx, 0
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
+                    for item_idx, ms in ex.map(probe_tag, valid_batch):
+                        items[item_idx]["delayMs"] = ms
+                        items[item_idx]["testedAt"] = now
+                        if ms > 0:
+                            items[item_idx]["status"] = "可用"
+                            alive_cnt += 1
+                        else:
+                            items[item_idx]["status"] = "超时"
+                            dead_cnt += 1
+            finally:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+    finally:
+        shutil.rmtree(wd, ignore_errors=True)
+
+    # 可用节点按延迟从低到高排前面，未测放中间，失效/不支持放最后
+    def sort_key(it):
+        d = it.get("delayMs")
+        if isinstance(d, int) and d > 0:
+            return (0, d)
+        if d is None:
+            return (1, 0)
+        if d == 0:
+            return (2, 0)
+        return (3, 0)
+
+    items.sort(key=sort_key)
+    save_node_lib(items)
+    print("测速完成：可用 %d 个，超时失效 %d 个，暂不支持 %d 个（已按延迟排序）"
+          % (alive_cnt, dead_cnt, unsupported))
+    return 0
+
+
+def purge_dead_nodes():
+    """清理已测速确认为超时/不支持的节点，保留可用节点与未测节点。"""
+    items = load_node_lib()
+    before = len(items)
+    kept = []
+    for it in items:
+        d = it.get("delayMs")
+        st = it.get("status") or ""
+        if (isinstance(d, int) and d <= 0) or st in ("超时", "xhttp暂不支持", "解析失败", "协议不支持"):
+            continue
+        kept.append(it)
+    removed = before - len(kept)
+    if removed:
+        save_node_lib(kept)
+    print("已清理 %d 个失效/不支持节点，节点库剩余 %d 个" % (removed, len(kept)))
+    return 0
+
+
 def resolve_node_spec(spec):
     """把管理器传来的文本变成真正的节点链接。
 
@@ -1502,7 +1689,7 @@ def main():
     pr.add_argument("--spec", required=True)
     pn = sub.add_parser("nodes")
     pn.add_argument("--action", required=True,
-                    choices=["list", "add", "remove", "import", "pool"])
+                    choices=["list", "add", "remove", "import", "pool", "speedtest", "purge-dead"])
     pn.add_argument("--link", default="")
     pn.add_argument("--name", default="")
     pn.add_argument("--index", type=int, default=0)
@@ -1616,6 +1803,10 @@ def main():
                 else:
                     print(pool)
                 return 0
+            if a.action == "speedtest":
+                return speedtest_node_lib(keyword=a.name or "")
+            if a.action == "purge-dead":
+                return purge_dead_nodes()
             return 1
         if a.cmd == "subscribe":
             try:

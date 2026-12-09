@@ -664,6 +664,8 @@
                                         <MenuItem Header="下移一位" Click="MenuMoveDown_Click"/>
                                         <MenuItem Header="恢复默认顺序" Click="MenuResetOrder_Click"/>
                                         <Separator/>
+                                        <MenuItem Header="分配多节点故障转移池…" Click="MenuAssignNodePool_Click"/>
+                                        <Separator/>
                                         <MenuItem Header="创建桌面快捷方式…" Click="MenuShortcut_Click"/>
                                         <MenuItem Header="打开数据目录" Click="MenuOpenDir_Click"/>
                                         <Separator/>
@@ -803,6 +805,7 @@
                             <Button x:Name="BtnAssignProxies" Content="自动分配" Style="{StaticResource Btn}" Click="BtnAssignProxies_Click"/>
                         </StackPanel>
                         <StackPanel x:Name="NodeLibActions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                            <Button Content="分配节点池到实例" Style="{StaticResource Btn}" Margin="0,0,8,0" Click="BtnAssignNodesToProfiles_Click"/>
                             <Button Content="导入节点链接" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0" Click="BtnImportNodes_Click"/>
                             <Button Content="删除选中节点" Style="{StaticResource BtnDanger}" Click="BtnDeleteNode_Click"/>
                         </StackPanel>
@@ -833,6 +836,7 @@
                 <Border x:Name="NodeLibCard" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource B_Card}"
                         BorderBrush="{DynamicResource B_Line}" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
                     <DataGrid x:Name="GridNodes" Style="{StaticResource Grid}"
+                              SelectionMode="Extended"
                               ColumnHeaderStyle="{StaticResource GridHeader}"
                               CellStyle="{StaticResource GridCell}"
                               RowStyle="{StaticResource GridRow}">

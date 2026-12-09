@@ -135,4 +135,228 @@ void KzApplyFavicon(BrowserView* bv,
       tracker);
 }
 
+struct KzInstanceEntry {
+  std::string name;
+  bool is_current = false;
+  bool is_running = false;
+};
+
+base::FilePath KzFindRootDir(Profile* profile) {
+  const base::CommandLine* cl = base::CommandLine::ForCurrentProcess();
+  if (cl->HasSwitch("kz-root")) {
+    return base::FilePath(cl->GetSwitchValueNative("kz-root"));
+  }
+  base::FilePath data_dir;
+  if (cl->HasSwitch("user-data-dir")) {
+    data_dir = base::FilePath(cl->GetSwitchValueNative("user-data-dir"));
+  } else if (profile) {
+    data_dir = profile->GetPath().DirName();
+  }
+  if (!data_dir.empty()) {
+    const base::FilePath inst_dir = data_dir.DirName();
+    if (base::PathExists(inst_dir.AppendASCII("profile.json"))) {
+      return inst_dir.DirName();
+    }
+    if (base::PathExists(inst_dir.DirName().AppendASCII("manager.json"))) {
+      return inst_dir.DirName();
+    }
+  }
+#if BUILDFLAG(IS_WIN)
+  const base::FilePath fallback(FILE_PATH_LITERAL("D:\\KZProfiles"));
+  if (base::PathExists(fallback.AppendASCII("manager.json"))) {
+    return fallback;
+  }
+#endif
+  return base::FilePath();
+}
+
+std::string KzCurrentInstanceName(Profile* profile) {
+  const base::CommandLine* cl = base::CommandLine::ForCurrentProcess();
+  if (cl->HasSwitch("profile-name")) {
+#if BUILDFLAG(IS_WIN)
+    return base::WideToUTF8(cl->GetSwitchValueNative("profile-name"));
+#else
+    return cl->GetSwitchValueASCII("profile-name");
+#endif
+  }
+  base::FilePath data_dir;
+  if (cl->HasSwitch("user-data-dir")) {
+    data_dir = base::FilePath(cl->GetSwitchValueNative("user-data-dir"));
+  } else if (profile) {
+    data_dir = profile->GetPath().DirName();
+  }
+  if (!data_dir.empty()) {
+    const base::FilePath inst_dir = data_dir.DirName();
+    if (base::PathExists(inst_dir.AppendASCII("profile.json"))) {
+      return inst_dir.BaseName().AsUTF8Unsafe();
+    }
+  }
+  return std::string();
+}
+
+std::vector<KzInstanceEntry> LoadKzInstances(Profile* profile,
+                                             base::FilePath* out_root) {
+  std::vector<KzInstanceEntry> result;
+  const base::FilePath root = KzFindRootDir(profile);
+  if (out_root) {
+    *out_root = root;
+  }
+  if (root.empty() || !base::DirectoryExists(root)) {
+    return result;
+  }
+
+  std::set<std::string> known;
+  base::FileEnumerator e(root, false, base::FileEnumerator::DIRECTORIES);
+  for (base::FilePath dir = e.Next(); !dir.empty(); dir = e.Next()) {
+    if (base::PathExists(dir.AppendASCII("profile.json"))) {
+      known.insert(dir.BaseName().AsUTF8Unsafe());
+    }
+  }
+
+  std::vector<std::string> ordered;
+  std::string raw_mgr;
+  if (base::ReadFileToString(root.AppendASCII("manager.json"), &raw_mgr)) {
+    if (auto dict = base::JSONReader::ReadDict(
+            raw_mgr, base::JSON_ALLOW_TRAILING_COMMAS)) {
+      if (const base::ListValue* order_list = dict->FindList("order")) {
+        for (const base::Value& item : *order_list) {
+          if (item.is_string()) {
+            const std::string& nm = item.GetString();
+            if (known.erase(nm) > 0) {
+              ordered.push_back(nm);
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const auto& rem : known) {
+    ordered.push_back(rem);
+  }
+
+  const std::string current = KzCurrentInstanceName(profile);
+  for (const auto& nm : ordered) {
+    KzInstanceEntry entry;
+    entry.name = nm;
+    entry.is_current = (!current.empty() && nm == current);
+    entry.is_running =
+        entry.is_current ||
+        base::PathExists(root.Append(base::FilePath::FromUTF8Unsafe(nm))
+                             .AppendASCII("Data")
+                             .AppendASCII("lockfile"));
+    result.push_back(std::move(entry));
+  }
+  return result;
+}
+
+base::FilePath KzFindManagerExe(const base::FilePath& root) {
+  if (!root.empty()) {
+    const base::FilePath direct = root.AppendASCII("KZManager.exe");
+    if (base::PathExists(direct)) {
+      return direct;
+    }
+    const base::FilePath up = root.DirName().AppendASCII("KZManager.exe");
+    if (base::PathExists(up)) {
+      return up;
+    }
+  }
+#if BUILDFLAG(IS_WIN)
+  const base::FilePath fallback(
+      FILE_PATH_LITERAL("D:\\KZProfiles\\KZManager.exe"));
+  if (base::PathExists(fallback)) {
+    return fallback;
+  }
+#endif
+  return base::FilePath();
+}
+
+void KzLaunchInstance(const base::FilePath& root, const std::string& name) {
+  const base::FilePath mgr = KzFindManagerExe(root);
+  if (mgr.empty()) {
+    return;
+  }
+  base::CommandLine cmd(mgr);
+  cmd.AppendArg("--launch");
+#if BUILDFLAG(IS_WIN)
+  cmd.AppendArgNative(base::UTF8ToWide(name));
+#else
+  cmd.AppendArg(name);
+#endif
+  base::LaunchOptions opts;
+#if BUILDFLAG(IS_WIN)
+  opts.start_hidden = false;
+#endif
+  base::LaunchProcess(cmd, opts);
+}
+
+class KzInstanceSwitchButton : public views::LabelButton,
+                               public ui::SimpleMenuModel::Delegate {
+  METADATA_HEADER(KzInstanceSwitchButton, views::LabelButton)
+
+ public:
+  explicit KzInstanceSwitchButton(BrowserView* bv)
+      : views::LabelButton(
+            base::BindRepeating(&KzInstanceSwitchButton::ShowMenu,
+                                base::Unretained(this)),
+            std::u16string()),
+        bv_(bv) {}
+  KzInstanceSwitchButton(const KzInstanceSwitchButton&) = delete;
+  KzInstanceSwitchButton& operator=(const KzInstanceSwitchButton&) = delete;
+  ~KzInstanceSwitchButton() override = default;
+
+  void ShowMenu() {
+    instances_ = LoadKzInstances(bv_ ? bv_->GetProfile() : nullptr, &root_);
+    menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
+    menu_model_->AddItem(1, u"\u5207\u6362 / \u6253\u5F00\u5B9E\u4F8B");
+    menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
+    if (instances_.empty()) {
+      menu_model_->AddItem(2, u"\u672A\u627E\u5230\u5176\u4ED6\u5B9E\u4F8B");
+    } else {
+      for (size_t i = 0; i < instances_.size(); ++i) {
+        const auto& inst = instances_[i];
+        std::u16string label;
+        if (inst.is_current) {
+          label = u"\u25CF " + base::UTF8ToUTF16(inst.name) +
+                  u" (\u5F53\u524D)";
+        } else if (inst.is_running) {
+          label = u"\u25CB " + base::UTF8ToUTF16(inst.name) +
+                  u" (\u8FD0\u884C\u4E2D)";
+        } else {
+          label = u"   " + base::UTF8ToUTF16(inst.name);
+        }
+        menu_model_->AddItem(static_cast<int>(100 + i), label);
+      }
+    }
+    menu_runner_ = std::make_unique<views::MenuRunner>(
+        menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
+    menu_runner_->RunMenuAt(GetWidget(), nullptr, GetBoundsInScreen(),
+                            views::MenuAnchorPosition::kTopRight,
+                            ui::mojom::MenuSourceType::kMouse);
+  }
+
+  bool IsCommandIdEnabled(int command_id) const override {
+    return command_id >= 100 && !instances_.empty();
+  }
+
+  void ExecuteCommand(int command_id, int event_flags) override {
+    if (command_id < 100) {
+      return;
+    }
+    const size_t idx = static_cast<size_t>(command_id - 100);
+    if (idx < instances_.size()) {
+      KzLaunchInstance(root_, instances_[idx].name);
+    }
+  }
+
+ private:
+  raw_ptr<BrowserView> bv_;
+  base::FilePath root_;
+  std::vector<KzInstanceEntry> instances_;
+  std::unique_ptr<ui::SimpleMenuModel> menu_model_;
+  std::unique_ptr<views::MenuRunner> menu_runner_;
+};
+
+BEGIN_METADATA(KzInstanceSwitchButton)
+END_METADATA
+
 }  // namespace

@@ -297,18 +297,60 @@ def build_outbound(node):
             ob["transport"] = {"type": "grpc", "service_name": q.get("serviceName", "")}
         return ob
 
-    raise ValueError("不支持的节点类型（支持 vless/vmess/trojan/hysteria2/hy2/tuic/ss）")
+    if node.startswith(("socks5://", "socks://")):
+        u = urllib.parse.urlparse(node)
+        ob = {"type": "socks", "server": urllib.parse.unquote(u.hostname or ""),
+              "server_port": u.port or 1080, "version": "5"}
+        if u.username:
+            ob["username"] = urllib.parse.unquote(u.username)
+        if u.password:
+            ob["password"] = urllib.parse.unquote(u.password)
+        return ob
+
+    raise ValueError("不支持的节点类型（支持 vless/vmess/trojan/hysteria2/hy2/tuic/ss/socks5）")
 
 
 # ------------------------------------------------------------------ 配置生成
 
-def write_singbox(workdir, ob, port):
-    cfg = {
-        "log": {"level": "warn", "timestamp": True},
-        "inbounds": [{"type": "socks", "tag": "socks-in",
-                      "listen": "127.0.0.1", "listen_port": port}],
-        "outbounds": [ob],
-    }
+def write_singbox(workdir, ob, port, clash_port=0):
+    if isinstance(ob, list):
+        obs = []
+        tags = []
+        for idx, item in enumerate(ob, 1):
+            c = dict(item)
+            tag = "node-%d" % idx
+            c["tag"] = tag
+            obs.append(c)
+            tags.append(tag)
+        auto_group = {
+            "type": "urltest",
+            "tag": "auto",
+            "outbounds": tags,
+            "url": os.environ.get("KZ_URLTEST_URL") or "https://www.gstatic.com/generate_204",
+            "interval": os.environ.get("KZ_URLTEST_INTERVAL") or "30s",
+            "tolerance": 150,
+            "idle_timeout": "5m",
+        }
+        cfg = {
+            "log": {"level": "warn", "timestamp": True},
+            "inbounds": [{"type": "socks", "tag": "socks-in",
+                          "listen": "127.0.0.1", "listen_port": port}],
+            "outbounds": [auto_group] + obs + [{"type": "direct", "tag": "direct"}],
+            "route": {"final": "auto"},
+        }
+        if clash_port:
+            cfg["experimental"] = {
+                "clash_api": {"external_controller": "127.0.0.1:%d" % clash_port}
+            }
+    else:
+        single = dict(ob)
+        single.setdefault("tag", "proxy")
+        cfg = {
+            "log": {"level": "warn", "timestamp": True},
+            "inbounds": [{"type": "socks", "tag": "socks-in",
+                          "listen": "127.0.0.1", "listen_port": port}],
+            "outbounds": [single],
+        }
     path = os.path.join(workdir, "singbox.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -323,10 +365,17 @@ def yq(v):
     return s
 
 
-def write_mihomo(workdir, ob, port):
+def _mihomo_proxy_lines(ob, proxy_name="node"):
     t = ob["type"]
-    lines = ["mixed-port: %d" % port, "allow-lan: false", "mode: global",
-             "log-level: warning", "ipv6: false", "proxies:", "  - name: node"]
+    lines = ["  - name: " + yq(proxy_name)]
+    if t == "socks":
+        lines += ["    type: socks5", "    server: " + yq(ob["server"]),
+                  "    port: %d" % ob["server_port"], "    udp: true"]
+        if ob.get("username"):
+            lines.append("    username: " + yq(ob["username"]))
+        if ob.get("password"):
+            lines.append("    password: " + yq(ob["password"]))
+        return lines
     if t == "vless":
         lines += ["    type: vless", "    server: " + yq(ob["server"]),
                   "    port: %d" % ob["server_port"], "    uuid: " + yq(ob["uuid"]),
@@ -408,18 +457,42 @@ def write_mihomo(workdir, ob, port):
             lines.append("    skip-cert-verify: true")
     else:
         raise ValueError("mihomo 不支持该节点类型: " + t)
+    return lines
 
-    lines += ["proxy-groups:", "  - name: PROXY", "    type: select", "    proxies: [node]",
-              "rules:", "  - MATCH,PROXY", ""]
+
+def write_mihomo(workdir, ob, port):
+    obs = ob if isinstance(ob, list) else [ob]
+    lines = ["mixed-port: %d" % port, "allow-lan: false", "mode: global",
+             "log-level: warning", "ipv6: false", "proxies:"]
+    names = []
+    for idx, item in enumerate(obs, 1):
+        nm = "node" if len(obs) == 1 else ("node-%d" % idx)
+        lines += _mihomo_proxy_lines(item, nm)
+        names.append(nm)
+    if len(obs) == 1:
+        lines += ["proxy-groups:", "  - name: PROXY", "    type: select", "    proxies: [node]",
+                  "rules:", "  - MATCH,PROXY", ""]
+    else:
+        lines += ["proxy-groups:", "  - name: PROXY", "    type: url-test",
+                  "    url: https://www.gstatic.com/generate_204",
+                  "    interval: 30", "    tolerance: 150",
+                  "    proxies:"] + ["      - " + nm for nm in names] + [
+                  "rules:", "  - MATCH,PROXY", ""]
     path = os.path.join(workdir, "mihomo.yaml")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     return path
 
 
-def write_xray(workdir, ob, port):
-    """xray 只覆盖 vless / ss / trojan 等常见类型"""
+def _xray_outbound(ob, tag="proxy"):
+    """xray 只覆盖 vless / ss / trojan / vmess / socks 等常见类型"""
     t = ob["type"]
+    if t == "socks":
+        srv = {"address": ob["server"], "port": ob["server_port"]}
+        if ob.get("username") or ob.get("password"):
+            srv["users"] = [{"user": ob.get("username", ""), "pass": ob.get("password", "")}]
+        out = {"tag": tag, "protocol": "socks", "settings": {"servers": [srv]}}
+        return out
     if t == "vless":
         out = {"protocol": "vless", "settings": {"vnext": [{
             "address": ob["server"], "port": ob["server_port"],
@@ -464,10 +537,29 @@ def write_xray(workdir, ob, port):
     else:
         raise ValueError("xray 不支持该节点类型（请装 sing-box 或 mihomo）: " + t)
 
+    out["tag"] = tag
+    return out
+
+
+def write_xray(workdir, ob, port):
+    obs = ob if isinstance(ob, list) else [ob]
+    outbounds = [_xray_outbound(item, "proxy" if len(obs) == 1 else ("node-%d" % idx))
+                 for idx, item in enumerate(obs, 1)]
     cfg = {"log": {"loglevel": "warning"},
            "inbounds": [{"listen": "127.0.0.1", "port": port, "protocol": "socks",
                          "settings": {"udp": True}}],
-           "outbounds": [out]}
+           "outbounds": outbounds}
+    if len(obs) > 1:
+        cfg["observatory"] = {
+            "subjectSelector": ["node-"],
+            "probeURL": "https://www.gstatic.com/generate_204",
+            "probeInterval": "30s",
+        }
+        cfg["routing"] = {
+            "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "balancer"}],
+            "balancers": [{"tag": "balancer", "selector": ["node-"],
+                           "strategy": {"type": "leastPing"}}],
+        }
     path = os.path.join(workdir, "xray.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -502,7 +594,11 @@ def stop(workdir, quiet=False):
         print("stopped %d" % pid)
 
 
-def _socks_probe(port, host="www.gstatic.com", dest_port=80, timeout=6.0):
+def _socks_probe(port, host=None, dest_port=None, timeout=6.0):
+    if host is None:
+        host = os.environ.get("KZ_PROBE_HOST") or "www.gstatic.com"
+    if dest_port is None:
+        dest_port = int(os.environ.get("KZ_PROBE_PORT") or 80)
     """通过本地 SOCKS5 做一次 CONNECT，确认节点真的能出网。
 
     sing-box 即使上游服务器不可达也会正常监听端口，所以"端口起来了"不等于
@@ -775,35 +871,32 @@ def active_node_path(workdir):
     return os.path.join(workdir, "proxy-active.txt")
 
 
-def _start_one(workdir, node, port, quiet=False):
-    kind, exe = ensure_core(quiet=True)
-    os.makedirs(workdir, exist_ok=True)
-    ob = build_outbound(node)
-    stop(workdir, quiet=True)
+def pool_meta_path(workdir):
+    return os.path.join(workdir, "proxy-pool.json")
 
-    if kind == "sing-box":
-        cfg = write_singbox(workdir, ob, port)
-        cmd = [exe, "run", "-c", cfg]
-    elif kind == "mihomo":
-        cfg = write_mihomo(workdir, ob, port)
-        cmd = [exe, "-f", cfg, "-d", workdir]
-    else:
-        cfg = write_xray(workdir, ob, port)
-        cmd = [exe, "run", "-c", cfg]
 
-    log_path = os.path.join(workdir, "proxy.log")
-    with open(log_path, "w", encoding="utf-8") as logf:
-        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
-                                cwd=workdir, creationflags=NO_WINDOW)
-    with open(os.path.join(workdir, "proxy.pid"), "w") as f:
-        f.write(str(proc.pid))
+def _clash_get(clash_port, path, timeout=2.5):
+    if not clash_port:
+        return None
+    url = "http://127.0.0.1:%d%s" % (clash_port, path)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(urllib.request.Request(url), timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", errors="replace"))
 
+
+def _singbox_check_cfg(exe, cfg_path):
+    res = subprocess.run([exe, "check", "-c", cfg_path],
+                         capture_output=True, text=True, encoding="utf-8",
+                         errors="replace", creationflags=NO_WINDOW)
+    return res.returncode == 0, (res.stderr or res.stdout or "").strip()
+
+
+def _wait_socks_listen(proc, port, kind, log_path):
     for _ in range(60):
         if proc.poll() is not None:
             tail = ""
             try:
-                tail = open(log_path, encoding="utf-8",
-                            errors="replace").read()[-400:]
+                tail = open(log_path, encoding="utf-8", errors="replace").read()[-400:]
             except Exception:
                 pass
             raise RuntimeError("%s 启动失败：%s" % (kind, tail))
@@ -812,9 +905,7 @@ def _start_one(workdir, node, port, quiet=False):
         try:
             s.connect(("127.0.0.1", port))
             s.close()
-            if not quiet:
-                print("OK %d %s %s" % (port, kind, ob.get("type")))
-            return kind, ob
+            return
         except Exception:
             time.sleep(0.2)
         finally:
@@ -825,8 +916,40 @@ def _start_one(workdir, node, port, quiet=False):
     raise RuntimeError("%s 端口未就绪，日志：%s" % (kind, log_path))
 
 
+def _start_core_cfg(workdir, kind, exe, obs_or_ob, port, clash_port=0, quiet=False):
+    os.makedirs(workdir, exist_ok=True)
+    stop(workdir, quiet=True)
+    if kind == "sing-box":
+        cfg = write_singbox(workdir, obs_or_ob, port, clash_port=clash_port)
+        cmd = [exe, "run", "-c", cfg]
+    elif kind == "mihomo":
+        cfg = write_mihomo(workdir, obs_or_ob, port)
+        cmd = [exe, "-f", cfg, "-d", workdir]
+    else:
+        cfg = write_xray(workdir, obs_or_ob, port)
+        cmd = [exe, "run", "-c", cfg]
+
+    log_path = os.path.join(workdir, "proxy.log")
+    with open(log_path, "w", encoding="utf-8") as logf:
+        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
+                                cwd=workdir, creationflags=NO_WINDOW)
+    with open(os.path.join(workdir, "proxy.pid"), "w") as f:
+        f.write(str(proc.pid))
+    _wait_socks_listen(proc, port, kind, log_path)
+    return proc
+
+
+def _start_one(workdir, node, port, quiet=False):
+    kind, exe = ensure_core(quiet=True)
+    ob = build_outbound(node)
+    _start_core_cfg(workdir, kind, exe, ob, port, quiet=quiet)
+    if not quiet:
+        print("OK %d %s %s" % (port, kind, ob.get("type")))
+    return kind, ob
+
+
 def start(workdir, node, port, quiet=False):
-    """节点池：按顺序尝试，第一个能用的就用；全部失败才报错。"""
+    """节点池：单节点直连；多节点自动启用 urltest / leastPing 运行时故障转移。"""
     node = resolve_node_spec(node)
     nodes = _sort_by_health(split_nodes(node))
     if not nodes:
@@ -836,33 +959,150 @@ def start(workdir, node, port, quiet=False):
         _record_result(nodes[0], True)
         with open(active_node_path(workdir), "w", encoding="utf-8") as f:
             f.write("1\t%s\t%s\n" % (ob.get("type"), nodes[0]))
+        try:
+            with open(pool_meta_path(workdir), "w", encoding="utf-8") as f:
+                json.dump({"port": port, "clash_port": 0, "core": kind,
+                           "mode": "single",
+                           "nodes": [{"tag": "proxy", "type": ob.get("type"),
+                                      "server": ob.get("server"),
+                                      "port": ob.get("server_port"),
+                                      "link": nodes[0]}]}, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
         return port
 
+    kind, exe = ensure_core(quiet=True)
     errors = []
+    valid_entries = []
     for idx, n in enumerate(nodes, 1):
         try:
-            kind, ob = _start_one(workdir, n, port, quiet=True)
+            ob = build_outbound(n)
+            if kind == "sing-box":
+                probe_cfg = write_singbox(workdir, ob, port)
+                ok_chk, err_chk = _singbox_check_cfg(exe, probe_cfg)
+                if not ok_chk:
+                    raise ValueError(err_chk or "sing-box check failed")
+            valid_entries.append((n, ob))
         except Exception as e:  # noqa: BLE001
             errors.append("节点 %d/%d: %s" % (idx, len(nodes), str(e)[:200]))
             _record_result(n, False)
-            stop(workdir, quiet=True)
-            continue
-        # 端口起来了不代表节点能用，实测一次出网
+
+    if not valid_entries:
+        raise RuntimeError("节点池里 %d 个节点全部不可用：\n%s"
+                           % (len(nodes), "\n".join(errors)))
+
+    if len(valid_entries) == 1:
+        n, ob = valid_entries[0]
+        _start_core_cfg(workdir, kind, exe, ob, port, quiet=True)
         ok, why = _socks_probe(port)
         if not ok:
-            errors.append("节点 %d/%d: %s" % (idx, len(nodes), why))
-            _record_result(n, False)
             stop(workdir, quiet=True)
-            continue
+            _record_result(n, False)
+            errors.append("唯一有效节点出网失败: %s" % why)
+            raise RuntimeError("\n".join(errors))
         _record_result(n, True)
         with open(active_node_path(workdir), "w", encoding="utf-8") as f:
-            f.write("%d\t%s\t%s\n" % (idx, ob.get("type"), n))
+            f.write("1\t%s\t%s\n" % (ob.get("type"), n))
         if not quiet:
-            print("OK %d %s %s (节点 %d/%d)"
-                  % (port, kind, ob.get("type"), idx, len(nodes)))
+            print("OK %d %s %s (pool 1/%d)" % (port, kind, ob.get("type"), len(nodes)))
         return port
-    raise RuntimeError("节点池里 %d 个节点全部失败：\n%s"
-                       % (len(nodes), "\n".join(errors)))
+
+    clash_port = (port + 1000) if kind == "sing-box" else 0
+    obs = [ob for _, ob in valid_entries]
+    _start_core_cfg(workdir, kind, exe, obs, port, clash_port=clash_port, quiet=True)
+
+    probe_ok = False
+    last_why = ""
+    for attempt in range(3):
+        if clash_port and attempt == 1:
+            try:
+                from urllib.parse import quote
+                test_url = quote(os.environ.get("KZ_URLTEST_URL") or "https://www.gstatic.com/generate_204", safe="")
+                _clash_get(clash_port,
+                           "/group/auto/delay?url=%s&timeout=2500" % test_url,
+                           timeout=3.5)
+            except Exception:
+                pass
+        ok, why = _socks_probe(port)
+        if ok:
+            probe_ok = True
+            break
+        last_why = why
+        time.sleep(0.4)
+
+    active_tag = "auto"
+    if clash_port:
+        try:
+            info = _clash_get(clash_port, "/proxies/auto", timeout=1.5)
+            if isinstance(info, dict) and info.get("now"):
+                active_tag = info["now"]
+        except Exception:
+            pass
+
+    meta_nodes = []
+    for idx, (n, ob) in enumerate(valid_entries, 1):
+        meta_nodes.append({
+            "tag": "node-%d" % idx,
+            "type": ob.get("type"),
+            "server": ob.get("server"),
+            "port": ob.get("server_port"),
+            "link": n,
+        })
+    try:
+        with open(pool_meta_path(workdir), "w", encoding="utf-8") as f:
+            json.dump({"port": port, "clash_port": clash_port, "core": kind,
+                       "mode": "urltest", "active_tag": active_tag,
+                       "nodes": meta_nodes}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+    if probe_ok:
+        for n, _ in valid_entries:
+            _record_result(n, True)
+        with open(active_node_path(workdir), "w", encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\n" % (active_tag, kind, "|".join(n for n, _ in valid_entries)))
+        if not quiet:
+            print("OK %d %s urltest (%d/%d nodes, active=%s)"
+                  % (port, kind, len(valid_entries), len(nodes), active_tag))
+        return port
+
+    stop(workdir, quiet=True)
+    alive_entries = []
+    for idx, (n, ob) in enumerate(valid_entries, 1):
+        try:
+            _start_core_cfg(workdir, kind, exe, ob, port, quiet=True)
+            ok, why = _socks_probe(port)
+        except Exception as e:  # noqa: BLE001
+            ok, why = False, str(e)[:200]
+        stop(workdir, quiet=True)
+        if ok:
+            alive_entries.append((n, ob))
+            _record_result(n, True)
+        else:
+            errors.append("节点 %d/%d: %s" % (idx, len(valid_entries), why))
+            _record_result(n, False)
+
+    if not alive_entries:
+        raise RuntimeError("节点池里 %d 个节点全部失败：\n%s"
+                           % (len(nodes), "\n".join(errors)))
+
+    if len(alive_entries) == 1:
+        n, ob = alive_entries[0]
+        _start_core_cfg(workdir, kind, exe, ob, port, quiet=True)
+        with open(active_node_path(workdir), "w", encoding="utf-8") as f:
+            f.write("1\t%s\t%s\n" % (ob.get("type"), n))
+        if not quiet:
+            print("OK %d %s %s (可用 1/%d)" % (port, kind, ob.get("type"), len(nodes)))
+        return port
+
+    _start_core_cfg(workdir, kind, exe, [ob for _, ob in alive_entries],
+                    port, clash_port=clash_port, quiet=True)
+    with open(active_node_path(workdir), "w", encoding="utf-8") as f:
+        f.write("auto\t%s\t%s\n" % (kind, "|".join(n for n, _ in alive_entries)))
+    if not quiet:
+        print("OK %d %s urltest (%d/%d alive)"
+              % (port, kind, len(alive_entries), len(nodes)))
+    return port
 
 
 def main():
@@ -875,6 +1115,8 @@ def main():
         p.add_argument("--workdir", default=os.getcwd())
     p2 = sub.add_parser("stop")
     p2.add_argument("--workdir", default=os.getcwd())
+    ps = sub.add_parser("status")
+    ps.add_argument("--workdir", default=os.getcwd())
     p3 = sub.add_parser("check")
     p3.add_argument("--node", required=True)
     sub.add_parser("which")
@@ -1083,6 +1325,42 @@ def main():
                 return 1
         elif a.cmd == "stop":
             stop(a.workdir)
+        elif a.cmd == "status":
+            pid_file = os.path.join(a.workdir, "proxy.pid")
+            meta_file = pool_meta_path(a.workdir)
+            if not os.path.exists(pid_file):
+                print("STOPPED")
+                return 1
+            meta = {}
+            if os.path.exists(meta_file):
+                try:
+                    meta = json.load(open(meta_file, encoding="utf-8"))
+                except Exception:
+                    meta = {}
+            active = meta.get("active_tag", "?")
+            clash_port = meta.get("clash_port", 0)
+            delays = {}
+            if clash_port:
+                try:
+                    g = _clash_get(clash_port, "/proxies/auto", timeout=1.5)
+                    if isinstance(g, dict):
+                        active = g.get("now") or active
+                        all_info = _clash_get(clash_port, "/proxies", timeout=1.5) or {}
+                        pmap = all_info.get("proxies") or {}
+                        for n in meta.get("nodes", []):
+                            hist = (pmap.get(n["tag"]) or {}).get("history") or []
+                            if hist:
+                                delays[n["tag"]] = hist[-1].get("delay", 0)
+                except Exception:
+                    pass
+            print("RUNNING core=%s mode=%s port=%s active=%s nodes=%d" % (
+                meta.get("core", "?"), meta.get("mode", "?"),
+                meta.get("port", "?"), active, len(meta.get("nodes", []))))
+            for n in meta.get("nodes", []):
+                mark = "*" if n["tag"] == active else " "
+                d = delays.get(n["tag"], "-")
+                print(" %s %-8s %-10s %s:%s delay=%s" % (
+                    mark, n["tag"], n.get("type"), n.get("server"), n.get("port"), d))
         return 0
     except Exception as e:
         print("ERROR: %s" % e, file=sys.stderr)

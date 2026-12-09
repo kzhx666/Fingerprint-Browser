@@ -255,9 +255,9 @@ public partial class MainWindow : Window
         if (!string.IsNullOrEmpty(p.proxy)) return p.proxy;
         if (string.IsNullOrEmpty(p.node)) return "直连";
 
-        var parts = p.node.Split('|', StringSplitOptions.RemoveEmptyEntries)
-                           .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
-        if (parts.Count > 1) return $"节点池 {parts.Count} 个";
+        var parts = p.node.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                          .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        if (parts.Count > 1) return $"自动切换 · {parts.Count} 节点";
 
         var one = parts[0];
         if (nodeByLink.TryGetValue(one, out var label)) return label;
@@ -1699,7 +1699,13 @@ public partial class MainWindow : Window
         sb.AppendLine($"WebGL GPU   : {(string.IsNullOrWhiteSpace(p.fp_webgl) ? "自动匹配" : p.fp_webgl)}");
         sb.AppendLine($"时区 / 语言 : {(string.IsNullOrWhiteSpace(p.timezone) ? "自动" : p.timezone)} | {(string.IsNullOrWhiteSpace(p.lang) ? "自动" : p.lang)}");
         sb.AppendLine($"WebRTC 策略 : {Fingerprint.WebRtcPolicy(p)}");
-        sb.AppendLine($"代理 / 出口 : {sel.ProxyDisplay}");
+        var nodeCount = string.IsNullOrWhiteSpace(p.node) ? 0
+            : p.node.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Length;
+        var fixedPort = nodeCount > 0 ? Launcher.NodePortFor(sel.Name) : 0;
+        var netDesc = nodeCount > 1
+            ? $"{sel.ProxyDisplay} (固定端口 {fixedPort} · 故障自动切换)"
+            : (nodeCount == 1 ? $"{sel.ProxyDisplay} (固定端口 {fixedPort})" : sel.ProxyDisplay);
+        sb.AppendLine($"代理 / 出口 : {netDesc}");
         sb.AppendLine($"断线熔断    : {(p.killSwitch ? "开启 (严禁直连)" : "关闭")} | 国内分流: {(p.cnBypass && !p.killSwitch ? "开启" : "关闭")}");
         sb.AppendLine($"鼠标手势    : {(p.mouseGestures ? "开启" : "关闭")} | 侧边栏: {(p.sidebar == "off" ? "隐藏" : "显示")}");
         sb.Append($"绑定账号/扩展: {p.accounts?.Count ?? 0} 个账号 · {p.extensionIds?.Count ?? 0} 个扩展");
@@ -1908,6 +1914,195 @@ public partial class MainWindow : Window
         Store.SaveNodes(nodes);
         RefreshNodeLibrary();
         SetStatus($"已删除节点：{sel.label}");
+    }
+
+    void MenuAssignNodePool_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = _rows.Where(x => x.IsSelected).Select(x => x.Name).ToList();
+        if (targets.Count == 0 && Selected is not null) targets.Add(Selected.Name);
+        if (targets.Count == 0)
+        {
+            MessageBox.Show("请先选择至少一个浏览器实例。", "分配节点池");
+            return;
+        }
+        AssignNodePoolDialog(targets, null);
+    }
+
+    void BtnAssignNodesToProfiles_Click(object sender, RoutedEventArgs e)
+    {
+        var prePicked = GridNodes.SelectedItems.Cast<NodeEntry>()
+                                 .Where(x => !string.IsNullOrWhiteSpace(x.link))
+                                 .Select(x => x.link)
+                                 .ToList();
+        AssignNodePoolDialog(null, prePicked);
+    }
+
+    void AssignNodePoolDialog(List<string>? fixedTargets, List<string>? prePickedLinks)
+    {
+        var nodes = Store.LoadNodes();
+        if (nodes.Count == 0 && (prePickedLinks is null || prePickedLinks.Count == 0))
+        {
+            MessageBox.Show("节点库为空，请先导入节点链接。", "分配节点池",
+                            MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var allNames = Store.ListInstances();
+        if (allNames.Count == 0)
+        {
+            MessageBox.Show("当前没有实例可分配。", "分配节点池");
+            return;
+        }
+
+        var win = new Window
+        {
+            Title = "分配多节点故障转移池（固定出口，断线自动切换）",
+            Width = 740,
+            Height = 520,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = (Brush)Application.Current.Resources["B_Bg"],
+            FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+            WindowStyle = WindowStyle.ToolWindow,
+        };
+
+        var root = new Grid { Margin = new Thickness(18) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        root.Children.Add(new TextBlock
+        {
+            Text = "为选中的实例配置多个节点组成故障转移池：本地 SOCKS5 端口永久固定，当前节点不通时自动切换备用节点。",
+            Foreground = (Brush)Application.Current.Resources["B_TextDim"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12),
+        });
+
+        var cols = new Grid();
+        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        System.Windows.Controls.Grid.SetRow(cols, 1);
+        root.Children.Add(cols);
+
+        var leftCol = new DockPanel();
+        var lTitle = new TextBlock { Text = "1. 选择节点池成员（可多选）", Margin = new Thickness(0, 0, 0, 6), FontWeight = FontWeights.SemiBold };
+        DockPanel.SetDock(lTitle, Dock.Top);
+        leftCol.Children.Add(lTitle);
+        var lbNodes = new ListBox
+        {
+            SelectionMode = SelectionMode.Multiple,
+            Background = (Brush)Application.Current.Resources["B_Card"],
+            BorderBrush = (Brush)Application.Current.Resources["B_Line"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+        };
+        var preSet = new HashSet<string>(prePickedLinks ?? new List<string>(), StringComparer.Ordinal);
+        foreach (var n in nodes)
+        {
+            lbNodes.Items.Add(new ListBoxItem
+            {
+                Content = n.label,
+                Tag = n.link,
+                IsSelected = preSet.Count > 0 && preSet.Contains(n.link),
+                Padding = new Thickness(8, 5, 8, 5),
+            });
+        }
+        leftCol.Children.Add(lbNodes);
+        System.Windows.Controls.Grid.SetColumn(leftCol, 0);
+        cols.Children.Add(leftCol);
+
+        var rightCol = new DockPanel();
+        var rTitle = new TextBlock { Text = "2. 选择目标浏览器实例（可多选）", Margin = new Thickness(0, 0, 0, 6), FontWeight = FontWeights.SemiBold };
+        DockPanel.SetDock(rTitle, Dock.Top);
+        rightCol.Children.Add(rTitle);
+        var lbProf = new ListBox
+        {
+            SelectionMode = SelectionMode.Multiple,
+            Background = (Brush)Application.Current.Resources["B_Card"],
+            BorderBrush = (Brush)Application.Current.Resources["B_Line"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+        };
+        var tgtSet = new HashSet<string>(fixedTargets ?? _rows.Where(x => x.IsSelected).Select(x => x.Name),
+                                         StringComparer.OrdinalIgnoreCase);
+        foreach (var nm in allNames)
+        {
+            lbProf.Items.Add(new ListBoxItem
+            {
+                Content = $"{nm}  (固定端口 {Launcher.NodePortFor(nm)})",
+                Tag = nm,
+                IsSelected = tgtSet.Contains(nm),
+                Padding = new Thickness(8, 5, 8, 5),
+            });
+        }
+        rightCol.Children.Add(lbProf);
+        System.Windows.Controls.Grid.SetColumn(rightCol, 2);
+        cols.Children.Add(rightCol);
+
+        var bar = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var appendChk = new CheckBox
+        {
+            Content = "追加到已有节点池末尾（不勾选则覆盖原节点）",
+            IsChecked = false,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+        };
+        bar.Children.Add(appendChk);
+
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var bCancel = new Button { Content = "取消", Style = (Style)Application.Current.Resources["Btn"], Margin = new Thickness(0, 0, 8, 0), IsCancel = true };
+        bCancel.Click += (_, _) => win.Close();
+        var bApply = new Button { Content = "保存节点池", Style = (Style)Application.Current.Resources["BtnPrimary"], IsDefault = true };
+        bApply.Click += (_, _) =>
+        {
+            var pickedLinks = lbNodes.Items.OfType<ListBoxItem>()
+                                     .Where(i => i.IsSelected && i.Tag is string s && s.Length > 0)
+                                     .Select(i => (string)i.Tag)
+                                     .ToList();
+            if (pickedLinks.Count == 0 && prePickedLinks is not null)
+                pickedLinks.AddRange(prePickedLinks);
+            if (pickedLinks.Count == 0)
+            {
+                MessageBox.Show("请至少选择一个节点。", "分配节点池");
+                return;
+            }
+            var targetInsts = lbProf.Items.OfType<ListBoxItem>()
+                                    .Where(i => i.IsSelected && i.Tag is string s && s.Length > 0)
+                                    .Select(i => (string)i.Tag)
+                                    .ToList();
+            if (targetInsts.Count == 0)
+            {
+                MessageBox.Show("请至少选择一个实例。", "分配节点池");
+                return;
+            }
+            bool append = appendChk.IsChecked == true;
+            foreach (var nm in targetInsts)
+            {
+                var prof = Store.LoadProfile(nm);
+                var merged = new List<string>();
+                if (append && !string.IsNullOrWhiteSpace(prof.node))
+                {
+                    merged.AddRange(prof.node.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                                             .Select(x => x.Trim()).Where(x => x.Length > 0));
+                }
+                foreach (var lk in pickedLinks)
+                    if (!merged.Contains(lk, StringComparer.Ordinal)) merged.Add(lk);
+                prof.node = string.Join("|", merged);
+                Store.SaveProfile(nm, prof);
+            }
+            win.Close();
+            RefreshList();
+            UpdateInspector();
+            SetStatus($"已为 {targetInsts.Count} 个实例配置 {pickedLinks.Count} 个节点（故障自动切换）");
+        };
+        btns.Children.Add(bCancel);
+        btns.Children.Add(bApply);
+        bar.Children.Add(btns);
+        System.Windows.Controls.Grid.SetRow(bar, 2);
+        root.Children.Add(bar);
+
+        win.Content = root;
+        win.ShowDialog();
     }
 
     void RefreshProxyPool()

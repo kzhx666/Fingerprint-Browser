@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 
 namespace KZManager;
 
@@ -40,6 +41,29 @@ public static class Launcher
         if (!File.Exists(Paths.ProfileJson(name)))
             return Result.Fail(name, $"找不到实例：{name}\n{Paths.ProfileJson(name)}");
 
+        var dataDirKey = Path.GetFullPath(Paths.DataDir(name))
+                             .TrimEnd(Path.DirectorySeparatorChar);
+        if (ProcessQuery.ChromeDataDirs().TryGetValue(dataDirKey, out var runningPid))
+        {
+            Say($"实例已在运行 (PID {runningPid})，正在置顶窗口…");
+            if (!FocusProcessWindow(runningPid))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(cfg.chromeExe,
+                        $"--user-data-dir=\"{Paths.DataDir(name)}\"")
+                    {
+                        UseShellExecute = false,
+                    });
+                }
+                catch { }
+            }
+            var already = Result.Done(name);
+            already.NodePort = string.IsNullOrEmpty(Store.LoadProfile(name).node) ? 0 : NodePortFor(name);
+            already.Message = "已在运行（已前置窗口）";
+            return already;
+        }
+
         var p = Store.LoadProfile(name);
         var r = Result.Done(name);
         Directory.CreateDirectory(Paths.DataDir(name));
@@ -63,8 +87,10 @@ public static class Launcher
                 "  http://host:port");
         }
 
-        // ---- 1. 节点：库里存的是名字就解析成链接 ----
-        if (!string.IsNullOrEmpty(p.node) && !p.node.Contains("://"))
+        // ---- 1. 节点：库里存的是名字或混合节点池，全部解析成链接 ----
+        if (!string.IsNullOrEmpty(p.node) &&
+            p.node.Split('|', StringSplitOptions.RemoveEmptyEntries)
+                  .Any(seg => !seg.Trim().Contains("://")))
         {
             var (c, so, _) = Py.Run(Paths.NodeProxy, "resolve", "--spec", p.node);
             var link = so.Trim();
@@ -109,7 +135,7 @@ public static class Launcher
         }
         if (!string.IsNullOrEmpty(p.node))
         {
-            var port = 10800 + Math.Abs(name.GetHashCode() % 100);
+            var port = NodePortFor(name);
             r.NodePort = port;
             Say($"启动节点代理（端口 {port}）…");
             var (c, so, se) = Py.Run(Paths.NodeProxy, "start",
@@ -275,6 +301,47 @@ public static class Launcher
                 File.WriteAllText(pref, fixedText, new System.Text.UTF8Encoding(false));
         }
         catch { }
+    }
+
+    public static int NodePortFor(string name)
+    {
+        unchecked
+        {
+            uint h = 2166136261u;
+            foreach (char ch in (name ?? ""))
+                h = (h ^ ch) * 16777619u;
+            return 10800 + (int)(h % 400);
+        }
+    }
+
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+
+    public static bool FocusProcessWindow(int pid)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hWnd, _) =>
+        {
+            GetWindowThreadProcessId(hWnd, out uint wpid);
+            if (wpid == (uint)pid && IsWindowVisible(hWnd))
+            {
+                found = hWnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (found == IntPtr.Zero) return false;
+        if (IsIconic(found)) ShowWindow(found, 9);
+        else ShowWindow(found, 5);
+        BringWindowToTop(found);
+        SetForegroundWindow(found);
+        return true;
     }
 
     /// <summary>生成给任务栏快捷方式用的命令行（指向本 EXE 的 --launch 模式）。</summary>

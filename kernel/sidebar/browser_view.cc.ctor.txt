@@ -118,6 +118,15 @@
     add_site->SetPreferredSize(gfx::Size(36, 32));
     add_site->SetTooltipText(u"\u628A\u5F53\u524D\u7F51\u9875\u6DFB\u52A0\u5230\u4FA7\u8FB9\u680F");
 
+    // ---- instance switcher button (kz-instance-switcher) ----
+    auto* switch_btn = dock->AddChildView(
+        std::make_unique<KzInstanceSwitchButton>(this));
+    switch_btn->SetImageModel(views::Button::STATE_NORMAL,
+                              ui::ImageModel::FromVectorIcon(
+                                  kDesktopWindowsIcon, ui::kColorIcon, 18));
+    switch_btn->SetPreferredSize(gfx::Size(36, 32));
+    switch_btn->SetTooltipText(u"\u5207\u6362 / \u6253\u5F00\u5176\u4ED6\u5B9E\u4F8B");
+
     // ---- instance status & fingerprint self-check button ----
     auto* status_btn = dock->AddChildView(std::make_unique<views::LabelButton>(
         base::BindRepeating(

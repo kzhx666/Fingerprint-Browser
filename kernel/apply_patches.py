@@ -5608,6 +5608,36 @@ def patch_vertical_sidebar(src_root: Path, rep: Report):
 
         if "PATCH:kz-sidebar - right vertical dock sidebar." in src and \
                 "kz_sidebar_" in hdr and "kz_rail" in lay:
+            if "KzInstanceSwitchButton" not in src:
+                ctor_txt = asset("browser_view.cc.ctor.txt")
+                sb_marker = "    // ---- instance status & fingerprint self-check button ----"
+                sw_start = ctor_txt.find("    // ---- instance switcher button (kz-instance-switcher) ----")
+                sw_end = ctor_txt.find(sb_marker)
+                if sw_start >= 0 and sw_end > sw_start and sb_marker in src:
+                    helpers_txt = asset("browser_view.cc.helpers.txt")
+                    h_start = helpers_txt.find("struct KzInstanceEntry {")
+                    h_end = helpers_txt.find("\n}  // namespace")
+                    if h_start >= 0 and h_end > h_start:
+                        src = src.replace(
+                            '\n#include "base/files/file_util.h"',
+                            '\n#include <set>\n#include "base/files/file_enumerator.h"\n#include "base/files/file_util.h"\n#include "base/json/json_reader.h"',
+                            1,
+                        ).replace(
+                            '\n#include "base/strings/string_split.h"',
+                            '\n#include "base/strings/string_split.h"\n#include "base/strings/string_util.h"',
+                            1,
+                        ).replace(
+                            '\n#include "base/task/cancelable_task_tracker.h"',
+                            '\n#include "base/task/cancelable_task_tracker.h"\n#include "base/values.h"',
+                            1,
+                        )
+                        idx_ns = src.find("\n}  // namespace\n")
+                        if idx_ns > 0:
+                            src = src[:idx_ns] + "\n" + helpers_txt[h_start:h_end] + src[idx_ns:]
+                        src = src.replace(sb_marker, ctor_txt[sw_start:sw_end] + sb_marker, 1)
+                        write_file(cc, src)
+                        rep.record(name, "APPLIED", "added sidebar instance switcher")
+                        return
             if "kz-selftest-url" not in src:
                 marker = "    kz_sidebar_ = dock;"
                 ctor_txt = asset("browser_view.cc.ctor.txt")
@@ -5649,11 +5679,16 @@ def patch_vertical_sidebar(src_root: Path, rep: Report):
             if inc_anchor in src:
                 incs = "\n".join([
                     '// PATCH:kz-sidebar includes',
+                    '#include <set>',
+                    '#include "base/files/file_enumerator.h"',
                     '#include "base/files/file_util.h"',
+                    '#include "base/json/json_reader.h"',
                     '#include "base/process/launch.h"',
                     '#include "base/strings/string_split.h"',
+                    '#include "base/strings/string_util.h"',
                     '#include "base/strings/utf_string_conversions.h"',
                     '#include "base/task/cancelable_task_tracker.h"',
+                    '#include "base/values.h"',
                     '#include "chrome/app/vector_icons/vector_icons.h"',
                     '#include "chrome/browser/favicon/favicon_service_factory.h"',
                     '#include "chrome/browser/profiles/profile.h"',

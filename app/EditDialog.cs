@@ -140,7 +140,7 @@ public partial class EditDialog : Window
             ("lang",     "语言 (Accept-Language)",  Combo(Langs, p.lang)),
              ("proxy",    "代理 socks5://host:port（或 http://）",  Text(p.proxy)),
             ("rows",     "书签栏行数 1-15",          Text(p.rows)),
-            ("node",     "节点 / 节点池",            NodeCombo(p.node)),
+            ("node",     "节点 / 故障转移节点池（每行一个）", NodePoolEditor(p.node)),
             ("region",   "声明地区（如 US/JP/GB）",   Text(p.region)),
             ("geo",      "坐标 lat,lon,精度",        Text(p.geo)),
             ("defaultAccountUrl", "启动直达页 URL（可选）", Text(p.defaultAccountUrl)),
@@ -257,16 +257,31 @@ public partial class EditDialog : Window
         return c;
     }
 
-    Control NodeCombo(string value)
+    Control NodePoolEditor(string value)
     {
-        var c = new ComboBox { Style = (Style)Application.Current.Resources["Combo"] };
-        foreach (var n in _nodes) c.Items.Add(n.label);
-        // 反查：profile 里存的是链接就显示成库里的名字
-        var display = value ?? "";
-        var hit = _nodes.FirstOrDefault(n => n.link == display);
-        if (hit is not null) display = hit.label;
-        c.Text = display;
-        return c;
+        var lines = new List<string>();
+        foreach (var seg in (value ?? "").Split(new[] { '|', '\r', '\n' },
+                                               StringSplitOptions.RemoveEmptyEntries))
+        {
+            var s = seg.Trim();
+            if (s.Length == 0) continue;
+            var hit = _nodes.FirstOrDefault(n => n.link == s || n.label == s || n.name == s);
+            lines.Add(hit?.label ?? s);
+        }
+        return new TextBox
+        {
+            Style = (Style)Application.Current.Resources["Input"],
+            Text = string.Join(Environment.NewLine, lines),
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            Padding = new Thickness(8, 6, 8, 6),
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11.5,
+            Height = 82,
+        };
     }
 
     Button GhostButton(string text, RoutedEventHandler handler)
@@ -296,11 +311,41 @@ public partial class EditDialog : Window
                 Foreground = (Brush)Application.Current.Resources["B_TextDim"],
                 Margin = new Thickness(2, 0, 0, 5)
             };
-            f.ctl.Margin = new Thickness(0, 0, 0, 10);
-            f.ctl.Height = 34;
+            f.ctl.Margin = new Thickness(0, 0, 0, f.key == "node" ? 6 : 10);
+            if (double.IsNaN(f.ctl.Height)) f.ctl.Height = 34;
             panel.Children.Add(lbl);
             panel.Children.Add(f.ctl);
             _ctl[f.key] = f.ctl;
+            if (f.key == "node")
+            {
+                var nodeBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+                Button MiniBtn(string text, RoutedEventHandler h)
+                {
+                    var b = new Button
+                    {
+                        Content = text,
+                        Style = (Style)Application.Current.Resources["Btn"],
+                        Height = 26,
+                        Padding = new Thickness(10, 0, 10, 0),
+                        Margin = new Thickness(0, 0, 6, 4),
+                        FontSize = 11.5,
+                    };
+                    b.Click += h;
+                    return b;
+                }
+                nodeBar.Children.Add(MiniBtn("从节点库多选", NodePool_Click));
+                nodeBar.Children.Add(MiniBtn("测试节点池", TestNodePool_Click));
+                nodeBar.Children.Add(MiniBtn("清空", (_, _) => Set("node", "")));
+                panel.Children.Add(nodeBar);
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "支持多行粘贴节点链接或库内名称；断线时自动切换其余可用节点，代理端口永久固定。",
+                    FontSize = 11,
+                    Foreground = (Brush)Application.Current.Resources["B_TextDim"],
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(2, 0, 0, 10)
+                });
+            }
         }
         return panel;
     }
@@ -408,13 +453,15 @@ public partial class EditDialog : Window
         if (raw.Length == 0) r.node = "";
         else
         {
-            var parts = raw.Split('|', StringSplitOptions.RemoveEmptyEntries)
+            var parts = raw.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                            .Select(x => x.Trim()).Where(x => x.Length > 0);
             var resolved = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var seg in parts)
             {
                 var hit = _nodes.FirstOrDefault(n => n.label == seg || n.name == seg);
-                resolved.Add(hit?.link ?? seg);
+                var link = hit?.link ?? seg;
+                if (seen.Add(link)) resolved.Add(link);
             }
             r.node = string.Join("|", resolved);
         }
@@ -487,11 +534,11 @@ public partial class EditDialog : Window
 
         var cur = Get("node");
         var curLabels = new HashSet<string>();
-        foreach (var seg in cur.Split('|', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var seg in cur.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
             var s = seg.Trim();
             if (s.Length == 0) continue;
-            var hit = _nodes.FirstOrDefault(n => n.link == s || n.label == s);
+            var hit = _nodes.FirstOrDefault(n => n.link == s || n.label == s || n.name == s);
             curLabels.Add(hit?.label ?? s);
         }
 
@@ -557,7 +604,7 @@ public partial class EditDialog : Window
             var picked = lb.SelectedItems.Cast<ListBoxItem>()
                            .Select(x => x.Content?.ToString() ?? "")
                            .Where(x => x.Length > 0).ToList();
-            Set("node", string.Join("|", picked));
+            Set("node", string.Join(Environment.NewLine, picked));
             win.Close();
         };
         bar.Children.Add(cancel);
@@ -567,6 +614,45 @@ public partial class EditDialog : Window
 
         win.Content = g;
         win.ShowDialog();
+    }
+
+    async void TestNodePool_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = Get("node");
+        var parts = raw.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                       .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        if (parts.Count == 0)
+        {
+            MessageBox.Show("请先填写或选择至少一个节点链接。", "测试节点池",
+                            MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var spec = string.Join("|", parts.Select(seg =>
+            _nodes.FirstOrDefault(n => n.label == seg || n.name == seg)?.link ?? seg));
+
+        if (sender is Button btn) btn.IsEnabled = false;
+        try
+        {
+            var workdir = Path.Combine(Path.GetTempPath(), "kz_pool_test_" + Environment.ProcessId);
+            Directory.CreateDirectory(workdir);
+            int testPort = 10980 + (Environment.ProcessId % 100);
+            var (rc, so, se) = await Task.Run(() =>
+            {
+                var res = Py.Run(Paths.NodeProxy, "test", "--node", spec,
+                                 "--port", testPort.ToString(), "--workdir", workdir);
+                var (_, stOut, _) = Py.Run(Paths.NodeProxy, "status", "--workdir", workdir);
+                Py.Run(Paths.NodeProxy, "stop", "--workdir", workdir);
+                return (res.code, string.IsNullOrWhiteSpace(stOut) ? res.stdout : $"{res.stdout}\n\n{stOut}", res.stderr);
+            });
+            try { Directory.Delete(workdir, true); } catch { }
+            MessageBox.Show(rc == 0 ? $"✓ 节点池可用：\n\n{so.Trim()}" : $"✗ 测试失败：\n\n{se.Trim()}\n{so.Trim()}",
+                            "测试节点池", MessageBoxButton.OK,
+                            rc == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            if (sender is Button b2) b2.IsEnabled = true;
+        }
     }
 
     void Random_Click(object sender, RoutedEventArgs e)

@@ -1,6 +1,6 @@
 {
-  "timestamp": "2026-12-09 14:14:51",
-  "chrome_exe": "D:\\KZBuild\\App\\chrome.exe",
+  "timestamp": "2026-12-09 14:37:29",
+  "chrome_exe": "D:\\KZBuild\\App_staging\\chrome.exe",
   "probe_path": "C:\\KZPublish\\kz-profile-manager\\tests\\probe_full.html",
   "results": {
     "A": {
@@ -90,7 +90,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:3370245990 1 udp 2113937151 516b2026-6e27-4ed1-8e26-8a4b26f70137.local 17559 typ host generation 0 ufrag utlg network-cost 999"
+          "candidate:1334270213 1 udp 2113937151 6cd2314f-3b17-43a8-9824-5ad079ab27de.local 17559 typ host generation 0 ufrag LY18 network-cost 999"
         ],
         "priv": 0
       },
@@ -201,7 +201,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2684240189 1 udp 2113937151 8c1635ce-d585-44d3-8cad-16fcdc2b818b.local 21424 typ host generation 0 ufrag rRI8 network-cost 999"
+          "candidate:2805069475 1 udp 2113937151 93c03b9b-aa95-462d-afef-b71603564eb5.local 21424 typ host generation 0 ufrag hivR network-cost 999"
         ],
         "priv": 0
       },
@@ -309,7 +309,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:3297974582 1 udp 2113937151 f9571e1c-0ad6-4f54-9019-9d68415a112c.local 23546 typ host generation 0 ufrag JbAh network-cost 999"
+          "candidate:2576670292 1 udp 2113937151 a2c05514-0b2e-4c9c-bf75-a0348a3cb9db.local 23546 typ host generation 0 ufrag REZQ network-cost 999"
         ],
         "priv": 0
       },
@@ -417,7 +417,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:534773516 1 udp 2113937151 f3aef467-bff1-4b12-bfcc-0a333197c8aa.local 27125 typ host generation 0 ufrag ipyw network-cost 999"
+          "candidate:643169804 1 udp 2113937151 5590efe9-efd9-42c9-9690-af1f6ebb1fee.local 27125 typ host generation 0 ufrag ZEXX network-cost 999"
         ],
         "priv": 0
       },
@@ -525,7 +525,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:832568520 1 udp 2113937151 4ced56f8-83f8-41f6-aa36-06a832e3fbf9.local 22891 typ host generation 0 ufrag MgKK network-cost 999"
+          "candidate:8644514 1 udp 2113937151 5c3fc044-153b-4fd5-84a9-083dc9174008.local 22891 typ host generation 0 ufrag 891p network-cost 999"
         ],
         "priv": 0
       },

@@ -10,6 +10,9 @@ public partial class EditDialog : Window
 {
     readonly Dictionary<string, Control> _ctl = new();
     string _iconValue = "";
+    readonly string _origNode = "";
+    readonly string _origRegion = "";
+    readonly string _origTz = "";
     readonly List<NodeEntry> _nodes;
     public Profile Result { get; private set; }
 
@@ -69,6 +72,9 @@ public partial class EditDialog : Window
     {
         Result = p.Clone();
         _iconValue = Result.icon ?? "";
+        _origNode = p.node ?? "";
+        _origRegion = p.region ?? "";
+        _origTz = p.timezone ?? "";
         _nodes = Store.LoadNodes();
 
         Title = isNew ? "新建实例" : $"编辑实例 · {p.name}";
@@ -335,6 +341,7 @@ public partial class EditDialog : Window
                 }
                 nodeBar.Children.Add(MiniBtn("拉取订阅", Subscribe_Click));
                 nodeBar.Children.Add(MiniBtn("从节点库多选", NodePool_Click));
+                nodeBar.Children.Add(MiniBtn("按节点匹配地区", (_, _) => AlignRegionToNode_Click()));
                 nodeBar.Children.Add(MiniBtn("测试节点池", TestNodePool_Click));
                 nodeBar.Children.Add(MiniBtn("清空", (_, _) => Set("node", "")));
                 panel.Children.Add(nodeBar);
@@ -535,8 +542,51 @@ public partial class EditDialog : Window
             r.node = string.Join("|", resolved);
         }
 
+        // 若节点发生变化（或当前时区/地区仍停留在旧地区），自动按新节点国家同步地区/时区/语言/坐标
+        if (!string.IsNullOrEmpty(r.node))
+        {
+            var nodeReg = ProxyPrecheck.InferRegionFromNode(r.node);
+            if (!string.IsNullOrEmpty(nodeReg))
+            {
+                bool nodeChanged = !string.Equals(r.node, _origNode, StringComparison.Ordinal);
+                bool uneditedRegion = string.Equals(r.region, _origRegion, StringComparison.OrdinalIgnoreCase)
+                                   && string.Equals(r.timezone, _origTz, StringComparison.OrdinalIgnoreCase);
+                if (nodeChanged && uneditedRegion)
+                {
+                    SmartFingerprint.ApplyRegionDefaults(r, nodeReg);
+                }
+            }
+        }
+        ProxyPrecheck.SyncExitVerdict(r.name, r);
+
         DialogResult = true;
         Close();
+    }
+
+    void AlignRegionToNode_Click()
+    {
+        var raw = Get("node");
+        var firstSeg = raw.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                          .Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0);
+        if (string.IsNullOrEmpty(firstSeg))
+        {
+            MessageBox.Show("请先填写或选择一个节点。", "按节点匹配地区");
+            return;
+        }
+        var reg = ProxyPrecheck.InferRegionFromNode(ResolveSegToLink(firstSeg));
+        if (string.IsNullOrEmpty(reg)) reg = ProxyPrecheck.InferRegionFromText(firstSeg);
+        if (string.IsNullOrEmpty(reg))
+        {
+            MessageBox.Show($"未能从节点「{firstSeg}」名称中识别国家/地区，请点击左下角「地区预设」手动选择，或保存后用「地域自动联动」通过出口 IP 自动识别。", "按节点匹配地区");
+            return;
+        }
+        var tmp = Result.Clone();
+        SmartFingerprint.ApplyRegionDefaults(tmp, reg);
+        Set("region", tmp.region);
+        Set("timezone", tmp.timezone);
+        Set("lang", tmp.lang);
+        Set("geo", tmp.geo);
+        MessageBox.Show($"已按节点自动匹配为 {tmp.region}：\n时区：{tmp.timezone}\n语言：{tmp.lang}\n坐标：{tmp.geo}", "按节点匹配地区");
     }
 
     // ---------------------------------------------------------------- 按钮
@@ -654,36 +704,76 @@ public partial class EditDialog : Window
             Background = (Brush)Application.Current.Resources["B_Card"],
             BorderBrush = (Brush)Application.Current.Resources["B_Line"],
             BorderThickness = new Thickness(1),
-            SelectionMode = SelectionMode.Multiple,
+            SelectionMode = SelectionMode.Single,
             Foreground = (Brush)Application.Current.Resources["B_Text"]
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(lb, ScrollBarVisibility.Auto);
 
         var selectedSet = new HashSet<string>(curLabels, StringComparer.Ordinal);
+        var countLabel = new TextBlock
+        {
+            Text = $"已选 {selectedSet.Count} 个节点",
+            Foreground = (Brush)Application.Current.Resources["B_Accent"],
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0)
+        };
+        void UpdateCount() => countLabel.Text = $"已选 {selectedSet.Count} 个节点";
+
+        int lastIdx = -1;
+        bool suppress = false;
         void RenderItems(string kw)
         {
-            foreach (ListBoxItem existing in lb.Items)
-            {
-                var lbl = existing.Content?.ToString() ?? "";
-                if (existing.IsSelected) selectedSet.Add(lbl);
-                else selectedSet.Remove(lbl);
-            }
             lb.Items.Clear();
+            lastIdx = -1;
             var k = (kw ?? "").Trim();
             foreach (var n in _nodes)
             {
                 if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
                                  && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
                     continue;
-                var item = new ListBoxItem
+                int myIdx = lb.Items.Count;
+                var chk = new CheckBox
                 {
                     Content = n.label,
                     ToolTip = n.label,
-                    IsSelected = selectedSet.Contains(n.label),
-                    Padding = new Thickness(8, 6, 8, 6)
+                    Tag = n.label,
+                    IsChecked = selectedSet.Contains(n.label),
+                    Foreground = (Brush)Application.Current.Resources["B_Text"],
+                    Padding = new Thickness(6, 4, 6, 4),
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
                 };
-                lb.Items.Add(item);
+                void OnToggle(bool? state)
+                {
+                    if (suppress) return;
+                    bool check = state == true;
+                    if (check) selectedSet.Add(n.label);
+                    else selectedSet.Remove(n.label);
+
+                    if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && lastIdx >= 0 && lastIdx < lb.Items.Count && lastIdx != myIdx)
+                    {
+                        suppress = true;
+                        int a = Math.Min(lastIdx, myIdx), b = Math.Max(lastIdx, myIdx);
+                        for (int idx = a; idx <= b; idx++)
+                        {
+                            if (lb.Items[idx] is CheckBox row && row.Tag is string rLbl)
+                            {
+                                row.IsChecked = check;
+                                if (check) selectedSet.Add(rLbl);
+                                else selectedSet.Remove(rLbl);
+                            }
+                        }
+                        suppress = false;
+                    }
+                    lastIdx = myIdx;
+                    UpdateCount();
+                }
+                chk.Checked += (_, _) => OnToggle(true);
+                chk.Unchecked += (_, _) => OnToggle(false);
+                lb.Items.Add(chk);
             }
+            UpdateCount();
         }
         RenderItems("");
         searchBox.TextChanged += (_, _) => RenderItems(searchBox.Text);
@@ -691,18 +781,46 @@ public partial class EditDialog : Window
         g.Children.Add(lb);
 
         var footBar = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
-        var leftTools = new StackPanel { Orientation = Orientation.Horizontal };
+        var leftTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var bSelVis = GhostButton("全选当前", (_, _) =>
         {
-            foreach (ListBoxItem it in lb.Items) it.IsSelected = true;
+            suppress = true;
+            foreach (CheckBox it in lb.Items)
+            {
+                it.IsChecked = true;
+                if (it.Tag is string rLbl) selectedSet.Add(rLbl);
+            }
+            suppress = false;
+            UpdateCount();
         });
-        var bClear = GhostButton("清空已选", (_, _) =>
+        var bInvVis = GhostButton("反选", (_, _) =>
         {
+            suppress = true;
+            foreach (CheckBox it in lb.Items)
+            {
+                bool nv = it.IsChecked != true;
+                it.IsChecked = nv;
+                if (it.Tag is string rLbl)
+                {
+                    if (nv) selectedSet.Add(rLbl);
+                    else selectedSet.Remove(rLbl);
+                }
+            }
+            suppress = false;
+            UpdateCount();
+        });
+        var bClear = GhostButton("清空", (_, _) =>
+        {
+            suppress = true;
             selectedSet.Clear();
-            foreach (ListBoxItem it in lb.Items) it.IsSelected = false;
+            foreach (CheckBox it in lb.Items) it.IsChecked = false;
+            suppress = false;
+            UpdateCount();
         });
         leftTools.Children.Add(bSelVis);
+        leftTools.Children.Add(bInvVis);
         leftTools.Children.Add(bClear);
+        leftTools.Children.Add(countLabel);
         footBar.Children.Add(leftTools);
 
         var bar = new StackPanel
@@ -713,18 +831,12 @@ public partial class EditDialog : Window
         var cancel = GhostButton("取消", (_, _) => win.Close());
         var ok = new Button
         {
-            Content = "确定",
+            Content = "加入节点池",
             Style = (Style)Application.Current.Resources["BtnPrimary"],
-            MinWidth = 90
+            MinWidth = 100
         };
         ok.Click += (_, _) =>
         {
-            foreach (ListBoxItem existing in lb.Items)
-            {
-                var lbl = existing.Content?.ToString() ?? "";
-                if (existing.IsSelected) selectedSet.Add(lbl);
-                else selectedSet.Remove(lbl);
-            }
             var picked = _nodes.Where(n => selectedSet.Contains(n.label)).Select(n => n.label).ToList();
             Set("node", string.Join(Environment.NewLine, picked));
             win.Close();

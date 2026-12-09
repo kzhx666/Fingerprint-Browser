@@ -183,7 +183,7 @@ public static class Launcher
             // ---- 出口 IP 与实例声明地区比对 ----
             if (cfg.regionCheck)
             {
-                ProxyPrecheck.CompareRegion(pre, name, p.timezone, p.region);
+                ProxyPrecheck.CompareRegion(pre, name, p.timezone, p.region, p.node);
                 if (pre.RegionVerdict == "mismatch")
                 {
                     var msg = $"⚠ {pre.RegionNote}\n\n" +

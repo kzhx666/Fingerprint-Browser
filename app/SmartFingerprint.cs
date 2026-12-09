@@ -214,6 +214,31 @@ public static class SmartFingerprint
                 prof.lang = "zh-TW,zh,en-US,en";
                 prof.geo = "25.0330,121.5654,30";
                 break;
+            case "KR":
+                prof.timezone = "Asia/Seoul";
+                prof.lang = "ko-KR,ko,en-US,en";
+                prof.geo = "37.5665,126.9780,30";
+                break;
+            case "CA":
+                prof.timezone = "America/Toronto";
+                prof.lang = "en-CA,en,fr-CA";
+                prof.geo = "43.6532,-79.3832,30";
+                break;
+            case "AU":
+                prof.timezone = "Australia/Sydney";
+                prof.lang = "en-AU,en";
+                prof.geo = "-33.8688,151.2093,30";
+                break;
+            case "FR":
+                prof.timezone = "Europe/Paris";
+                prof.lang = "fr-FR,fr,en-US,en";
+                prof.geo = "48.8566,2.3522,30";
+                break;
+            case "NL":
+                prof.timezone = "Europe/Amsterdam";
+                prof.lang = "nl-NL,nl,en-US,en";
+                prof.geo = "52.3676,4.9041,30";
+                break;
             default:
                 prof.timezone = "America/Los_Angeles";
                 prof.lang = "en-US,en";

@@ -94,29 +94,34 @@ public static class FingerprintDiagnostic
             }
         }
 
-        // 3. 时区与声明地区一致性
-        var reg = ProxyPrecheck.InferDeclared(p.name, p.timezone, p.region);
+        // 3. 节点地区 / 声明地区 与 时区/语言一致性
+        var nodeReg = ProxyPrecheck.InferRegionFromNode(p.node);
+        var expReg = ProxyPrecheck.EffectiveTargetRegion(p, precheck);
+        var declReg = string.IsNullOrWhiteSpace(p.region) ? "" : ProxyPrecheck.NormalizeRegion(p.region);
         var tz = (p.timezone ?? "").ToLowerInvariant();
-        if (reg == "US" && (tz.Contains("asia/") || tz.Contains("europe/")))
+
+        if (!string.IsNullOrEmpty(nodeReg) && !string.IsNullOrEmpty(declReg) &&
+            !string.Equals(nodeReg, declReg, StringComparison.OrdinalIgnoreCase))
         {
-            Add("error", "时区与声明地区冲突",
-                $"实例地区声明为美国 (US)，但配置时区为 {p.timezone}",
-                "请将时区修改为 America/New_York 或 America/Los_Angeles", 25);
-        }
-        else if (reg == "JP" && !tz.Contains("tokyo"))
-        {
-            Add("warning", "日本地区时区建议",
-                $"声明地区为日本 (JP)，当前时区为 {p.timezone}",
-                "建议统一使用 Asia/Tokyo", 15);
+            Add("error", "声明地区与所选节点地区不符",
+                $"当前节点为 {nodeReg}，但实例声明地区仍为 {declReg}",
+                $"可点「一键修复冲突」自动切换为 {nodeReg} 地区配置", 25);
         }
 
-        // 4. 语言与声明地区一致性
-        var lang = (p.lang ?? "").ToLowerInvariant();
-        if ((reg == "US" || reg == "GB") && lang.StartsWith("zh"))
+        if (!string.IsNullOrEmpty(expReg) && !TimezoneMatchesRegion(tz, expReg))
         {
-            Add("warning", "首选语言与出口地区不匹配",
-                $"声明地区为英语区 ({reg})，但浏览器首选语言设置为中文 ({p.lang})，目标网站容易触发二审风控",
-                "建议将首选语言设置为 en-US,en 或在后面追加中文", 15);
+            Add("error", "时区与目标地区冲突",
+                $"目标/节点地区为 {expReg}，但当前时区为 {(string.IsNullOrWhiteSpace(p.timezone) ? "空" : p.timezone)}",
+                $"可点「一键修复冲突」自动调整为 {expReg} 对应时区、语言与坐标", 25);
+        }
+
+        // 4. 语言与目标地区一致性
+        var lang = (p.lang ?? "").ToLowerInvariant();
+        if (!string.IsNullOrEmpty(expReg) && !LangMatchesRegion(lang, expReg))
+        {
+            Add("warning", "首选语言与目标地区不匹配",
+                $"目标地区为 {expReg}，当前首选语言为 {(string.IsNullOrWhiteSpace(p.lang) ? "空" : p.lang)}，目标网站可能据此风控",
+                $"可点「一键修复冲突」自动对齐 {expReg} 常用语言", 15);
         }
 
         // 5. WebRTC 与代理防泄漏检查
@@ -129,6 +134,7 @@ public static class FingerprintDiagnostic
                 "建议将 WebRTC 策略设为 strict (禁用非代理UDP) 或 proxy", 20);
         }
 
+        var reg = expReg;
         // 6. 预检实际出口 IP 联动核验
         if (precheck is not null && precheck.Ok && !string.IsNullOrEmpty(precheck.Country))
         {
@@ -205,26 +211,53 @@ public static class FingerprintDiagnostic
             fixes.Add("WebRTC 策略已加固为 strict（防止私网 IP 泄漏）");
         }
 
-        var reg = ProxyPrecheck.InferDeclared(p.name, p.timezone, p.region);
+        var targetReg = ProxyPrecheck.EffectiveTargetRegion(p);
         var tz = (p.timezone ?? "").ToLowerInvariant();
-        if (reg == "US" && (tz.Contains("asia/") || tz.Contains("europe/")))
-        {
-            p.timezone = "America/New_York";
-            fixes.Add("美国地区时区已修正为 America/New_York");
-        }
-        else if (reg == "JP" && !tz.Contains("tokyo"))
-        {
-            p.timezone = "Asia/Tokyo";
-            fixes.Add("日本地区时区已修正为 Asia/Tokyo");
-        }
-
         var lang = (p.lang ?? "").ToLowerInvariant();
-        if ((reg == "US" || reg == "GB") && lang.StartsWith("zh"))
+        var declReg = string.IsNullOrWhiteSpace(p.region) ? "" : ProxyPrecheck.NormalizeRegion(p.region);
+
+        if (!string.IsNullOrEmpty(targetReg) &&
+            (!string.Equals(declReg, targetReg, StringComparison.OrdinalIgnoreCase) ||
+             !TimezoneMatchesRegion(tz, targetReg) ||
+             !LangMatchesRegion(lang, targetReg)))
         {
-            p.lang = reg == "GB" ? "en-GB,en" : "en-US,en";
-            fixes.Add($"语言已与 {reg} 地区对齐为 {p.lang}");
+            SmartFingerprint.ApplyRegionDefaults(p, targetReg);
+            fixes.Add($"已按节点/出口地区 ({targetReg}) 自动修正地区={p.region}、时区={p.timezone}、语言={p.lang}");
         }
 
         return fixes;
+    }
+
+    static bool TimezoneMatchesRegion(string tzLower, string reg) => reg switch
+    {
+        "US" => tzLower.StartsWith("america/") && !tzLower.Contains("toronto") && !tzLower.Contains("vancouver"),
+        "JP" => tzLower.Contains("tokyo"),
+        "KR" => tzLower.Contains("seoul"),
+        "GB" => tzLower.Contains("london"),
+        "DE" => tzLower.Contains("berlin"),
+        "FR" => tzLower.Contains("paris"),
+        "HK" => tzLower.Contains("hong_kong"),
+        "TW" => tzLower.Contains("taipei"),
+        "SG" => tzLower.Contains("singapore"),
+        "CA" => tzLower.Contains("toronto") || tzLower.Contains("vancouver"),
+        "AU" => tzLower.StartsWith("australia/"),
+        "NL" => tzLower.Contains("amsterdam"),
+        _ => true,
+    };
+
+    static bool LangMatchesRegion(string langLower, string reg)
+    {
+        if (string.IsNullOrWhiteSpace(langLower)) return false;
+        return reg switch
+        {
+            "US" or "GB" or "CA" or "AU" => !langLower.StartsWith("zh") && !langLower.StartsWith("ja") && !langLower.StartsWith("ko"),
+            "JP" => langLower.StartsWith("ja") || langLower.StartsWith("en"),
+            "KR" => langLower.StartsWith("ko"),
+            "DE" => langLower.StartsWith("de") || langLower.StartsWith("en"),
+            "FR" => langLower.StartsWith("fr") || langLower.StartsWith("en"),
+            "NL" => langLower.StartsWith("nl") || langLower.StartsWith("en"),
+            "HK" or "TW" => langLower.StartsWith("zh-hk") || langLower.StartsWith("zh-tw") || langLower.StartsWith("en"),
+            _ => true,
+        };
     }
 }

@@ -177,14 +177,133 @@ public static class ProxyPrecheck
         if (tz.StartsWith("Asia/Taipei")) return "TW";
         if (tz.StartsWith("Europe/London")) return "GB";
         if (tz.StartsWith("Europe/Berlin")) return "DE";
+        if (tz.StartsWith("Europe/Paris")) return "FR";
+        if (tz.StartsWith("Europe/Amsterdam")) return "NL";
+        if (tz.StartsWith("Asia/Seoul")) return "KR";
+        if (tz.StartsWith("America/Toronto") || tz.StartsWith("America/Vancouver")) return "CA";
+        if (tz.StartsWith("Australia/")) return "AU";
         if (tz.StartsWith("Asia/Shanghai")) return "CN";
         if (tz.StartsWith("Asia/Singapore")) return "SG";
         return "";
     }
 
-    static string NormalizeRegion(string s)
+    static Dictionary<string, string>? _cachedNodeLabels;
+    static DateTime _cachedNodeAt;
+
+    /// <summary>从节点名称 / 备注 / 旗帜 Emoji 推断 ISO 两位国家码，无法识别返回空。</summary>
+    public static string InferRegionFromNode(string? nodeSpec)
+    {
+        if (string.IsNullOrWhiteSpace(nodeSpec)) return "";
+        var first = nodeSpec.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0);
+        if (string.IsNullOrEmpty(first)) return "";
+
+        if (_cachedNodeLabels is null || (DateTime.Now - _cachedNodeAt).TotalSeconds > 3)
+        {
+            _cachedNodeLabels = Store.LoadNodes()
+                .Where(n => !string.IsNullOrEmpty(n.link))
+                .ToDictionary(n => n.link, n => n.label, StringComparer.Ordinal);
+            _cachedNodeAt = DateTime.Now;
+        }
+        var label = Store.NodeDisplayName(first, _cachedNodeLabels);
+        return InferRegionFromText($"{label} {first}");
+    }
+
+    public static string InferRegionFromText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var s = text.Trim();
+
+        var exact = new (string key, string code)[] {
+            ("🇰🇷", "KR"), ("韩国", "KR"), ("南韩", "KR"), ("首尔", "KR"), ("Korea", "KR"), ("Seoul", "KR"),
+            ("🇯🇵", "JP"), ("日本", "JP"), ("东京", "JP"), ("大阪", "JP"), ("Japan", "JP"), ("Tokyo", "JP"), ("Osaka", "JP"),
+            ("🇺🇸", "US"), ("美国", "US"), ("洛杉矶", "US"), ("纽约", "US"), ("圣何塞", "US"), ("西雅图", "US"),
+            ("芝加哥", "US"), ("达拉斯", "US"), ("United States", "US"), ("Los Angeles", "US"), ("New York", "US"), ("San Jose", "US"), ("Seattle", "US"), ("USA", "US"),
+            ("🇭🇰", "HK"), ("香港", "HK"), ("Hong Kong", "HK"), ("HKT", "HK"), ("HKBN", "HK"),
+            ("🇹🇼", "TW"), ("台湾", "TW"), ("臺灣", "TW"), ("台北", "TW"), ("Taiwan", "TW"), ("Taipei", "TW"),
+            ("🇬🇧", "GB"), ("英国", "GB"), ("伦敦", "GB"), ("United Kingdom", "GB"), ("London", "GB"),
+            ("🇩🇪", "DE"), ("德国", "DE"), ("法兰克福", "DE"), ("Germany", "DE"), ("Frankfurt", "DE"), ("Berlin", "DE"),
+            ("🇫🇷", "FR"), ("法国", "FR"), ("巴黎", "FR"), ("France", "FR"), ("Paris", "FR"),
+            ("🇸🇬", "SG"), ("新加坡", "SG"), ("狮城", "SG"), ("Singapore", "SG"),
+            ("🇨🇦", "CA"), ("加拿大", "CA"), ("多伦多", "CA"), ("温哥华", "CA"), ("Canada", "CA"), ("Toronto", "CA"),
+            ("🇦🇺", "AU"), ("澳大利亚", "AU"), ("澳洲", "AU"), ("悉尼", "AU"), ("Australia", "AU"), ("Sydney", "AU"),
+            ("🇳🇱", "NL"), ("荷兰", "NL"), ("阿姆斯特丹", "NL"), ("Netherlands", "NL"), ("Amsterdam", "NL"),
+        };
+        int bestPos = int.MaxValue;
+        string bestCode = "";
+        foreach (var (k, c) in exact)
+        {
+            int idx = s.IndexOf(k, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0 && idx < bestPos)
+            {
+                bestPos = idx;
+                bestCode = c;
+            }
+        }
+        if (bestCode.Length > 0) return bestCode;
+
+        // 匹配独立边界的国家缩写，避免 "nexus" 误中 US
+        var m = System.Text.RegularExpressions.Regex.Match(
+            s, @"(?<![A-Za-z])(US|JP|KR|HK|TW|UK|GB|DE|FR|SG|CA|AU|NL)(?![A-Za-z0-9])",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (m.Success) return NormalizeRegion(m.Groups[1].Value);
+        return "";
+    }
+
+    /// <summary>
+    /// 确定实例应匹配的目标地区：实测出口 IP > 节点名称国家 > 显式 region > 实例名/时区推断。
+    /// 换节点后不会再被旧实例名字前缀（如「美国xxx」）拉回原地区。
+    /// </summary>
+    public static string EffectiveTargetRegion(Profile p, Result? livePrecheck = null)
+    {
+        if (livePrecheck is not null && livePrecheck.Ok && !string.IsNullOrWhiteSpace(livePrecheck.Country))
+            return NormalizeRegion(livePrecheck.Country);
+
+        var nodeReg = InferRegionFromNode(p.node);
+        if (!string.IsNullOrEmpty(nodeReg)) return nodeReg;
+
+        if (!string.IsNullOrEmpty(p.name) && (!string.IsNullOrEmpty(p.node) || !string.IsNullOrEmpty(p.proxy)))
+        {
+            if (LoadAll().TryGetValue(p.name, out var rec) && !string.IsNullOrWhiteSpace(rec.country))
+                return NormalizeRegion(rec.country);
+        }
+
+        if (!string.IsNullOrWhiteSpace(p.region))
+            return NormalizeRegion(p.region);
+
+        return InferDeclared(p.name, p.timezone, p.region);
+    }
+
+    /// <summary>配置地区变更后，同步更新 _exit-status.json 缓存中的声明地区与匹配标记（例如 KR ⚠ -> KR ✓）。</summary>
+    public static void SyncExitVerdict(string instanceName, Profile p)
+    {
+        if (string.IsNullOrEmpty(instanceName)) return;
+        try
+        {
+            var path = Path.Combine(Paths.Root, "_exit-status.json");
+            var all = LoadAll();
+            if (!all.TryGetValue(instanceName, out var rec) || string.IsNullOrEmpty(rec.country)) return;
+            var dec = InferDeclared(instanceName, p.timezone, p.region);
+            rec.declared = dec;
+            if (!string.IsNullOrEmpty(dec) && string.Equals(dec, rec.country, StringComparison.OrdinalIgnoreCase))
+            {
+                rec.verdict = "match";
+                rec.note = $"地区一致：声明 {dec} / 出口 {rec.country}";
+            }
+            else if (!string.IsNullOrEmpty(dec))
+            {
+                rec.verdict = "mismatch";
+                rec.note = $"地区不符：声明 {dec}，但出口 {rec.country}";
+            }
+            File.WriteAllText(path, JsonSerializer.Serialize(all, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+
+    public static string NormalizeRegion(string s)
     {
         s = s.Trim().ToUpperInvariant();
+        if (s == "UK") return "GB";
         if (s.Length == 2) return s;
         return s switch {
             "美国" or "USA" or "UNITED STATES" => "US",
@@ -206,9 +325,12 @@ public static class ProxyPrecheck
 
     /// <summary>把 ipinfo 的 Country 与声明地区比对，写回 Result。</summary>
     public static void CompareRegion(Result r, string name, string timezone,
-                                     string explicitRegion)
+                                     string explicitRegion, string nodeSpec = "")
     {
-        r.DeclaredRegion = InferDeclared(name, timezone, explicitRegion);
+        var nodeReg = InferRegionFromNode(nodeSpec);
+        r.DeclaredRegion = !string.IsNullOrEmpty(nodeReg)
+            ? nodeReg
+            : InferDeclared(name, timezone, explicitRegion);
         if (r.DeclaredRegion.Length == 0 || r.Country.Length == 0)
         {
             r.RegionVerdict = "unknown";

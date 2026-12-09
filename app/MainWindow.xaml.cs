@@ -961,7 +961,9 @@ public partial class MainWindow : Window
                     return;
                 }
                 Store.SaveProfile(sel.Name, p);
+                ProxyPrecheck.SyncExitVerdict(sel.Name, p);
                 RefreshList();
+                UpdateInspector();
                 var nextText = BuildReportText(p, out var nextDiag);
                 tb.Text = "✓ 已执行自动修复：\n• " + string.Join("\n• ", fixes) + "\n\n" + nextText;
                 TxtHealthReport.Text = nextText;
@@ -2092,39 +2094,128 @@ public partial class MainWindow : Window
         leftCol.Children.Add(searchNode);
         var lbNodes = new ListBox
         {
-            SelectionMode = SelectionMode.Multiple,
+            SelectionMode = SelectionMode.Single,
             Background = (Brush)Application.Current.Resources["B_Card"],
             BorderBrush = (Brush)Application.Current.Resources["B_Line"],
             Foreground = (Brush)Application.Current.Resources["B_Text"],
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(lbNodes, ScrollBarVisibility.Auto);
         var preSet = new HashSet<string>(prePickedLinks ?? new List<string>(), StringComparer.Ordinal);
-        void RenderAssignNodes(string kw)
+        var nodeCountLbl = new TextBlock
         {
-            foreach (ListBoxItem existing in lbNodes.Items)
+            Text = $"已选 {preSet.Count} 个节点",
+            Foreground = (Brush)Application.Current.Resources["B_Accent"],
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        var nodeSubBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        DockPanel.SetDock(nodeSubBar, Dock.Bottom);
+        bool nodeSuppress = false;
+        int nodeLastIdx = -1;
+        void UpdateNodeCnt() => nodeCountLbl.Text = $"已选 {preSet.Count} 个节点";
+        Button SmallNodeBtn(string txt, RoutedEventHandler h)
+        {
+            var b = new Button
             {
-                if (existing.Tag is string lk && lk.Length > 0)
+                Content = txt,
+                Style = (Style)Application.Current.Resources["Btn"],
+                Height = 26,
+                Padding = new Thickness(10, 0, 10, 0),
+                Margin = new Thickness(0, 0, 6, 0),
+                FontSize = 11.5,
+            };
+            b.Click += h;
+            return b;
+        }
+        nodeSubBar.Children.Add(SmallNodeBtn("全选当前", (_, _) =>
+        {
+            nodeSuppress = true;
+            foreach (CheckBox c in lbNodes.Items)
+            {
+                c.IsChecked = true;
+                if (c.Tag is string lk && lk.Length > 0) preSet.Add(lk);
+            }
+            nodeSuppress = false;
+            UpdateNodeCnt();
+        }));
+        nodeSubBar.Children.Add(SmallNodeBtn("反选", (_, _) =>
+        {
+            nodeSuppress = true;
+            foreach (CheckBox c in lbNodes.Items)
+            {
+                bool nv = c.IsChecked != true;
+                c.IsChecked = nv;
+                if (c.Tag is string lk && lk.Length > 0)
                 {
-                    if (existing.IsSelected) preSet.Add(lk);
+                    if (nv) preSet.Add(lk);
                     else preSet.Remove(lk);
                 }
             }
+            nodeSuppress = false;
+            UpdateNodeCnt();
+        }));
+        nodeSubBar.Children.Add(SmallNodeBtn("清空", (_, _) =>
+        {
+            nodeSuppress = true;
+            preSet.Clear();
+            foreach (CheckBox c in lbNodes.Items) c.IsChecked = false;
+            nodeSuppress = false;
+            UpdateNodeCnt();
+        }));
+        nodeSubBar.Children.Add(nodeCountLbl);
+        leftCol.Children.Add(nodeSubBar);
+
+        void RenderAssignNodes(string kw)
+        {
             lbNodes.Items.Clear();
+            nodeLastIdx = -1;
             var k = (kw ?? "").Trim();
             foreach (var n in nodes)
             {
                 if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
                                  && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
                     continue;
-                lbNodes.Items.Add(new ListBoxItem
+                int myIdx = lbNodes.Items.Count;
+                var chk = new CheckBox
                 {
                     Content = n.label,
                     ToolTip = n.label,
                     Tag = n.link,
-                    IsSelected = preSet.Count > 0 && preSet.Contains(n.link),
-                    Padding = new Thickness(8, 5, 8, 5),
-                });
+                    IsChecked = preSet.Contains(n.link),
+                    Foreground = (Brush)Application.Current.Resources["B_Text"],
+                    Padding = new Thickness(6, 4, 6, 4),
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                };
+                void OnNodeCheck(bool? state)
+                {
+                    if (nodeSuppress) return;
+                    bool check = state == true;
+                    if (check) preSet.Add(n.link);
+                    else preSet.Remove(n.link);
+                    if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && nodeLastIdx >= 0 && nodeLastIdx < lbNodes.Items.Count && nodeLastIdx != myIdx)
+                    {
+                        nodeSuppress = true;
+                        int a = Math.Min(nodeLastIdx, myIdx), b = Math.Max(nodeLastIdx, myIdx);
+                        for (int idx = a; idx <= b; idx++)
+                        {
+                            if (lbNodes.Items[idx] is CheckBox row && row.Tag is string rLk)
+                            {
+                                row.IsChecked = check;
+                                if (check) preSet.Add(rLk);
+                                else preSet.Remove(rLk);
+                            }
+                        }
+                        nodeSuppress = false;
+                    }
+                    nodeLastIdx = myIdx;
+                    UpdateNodeCnt();
+                }
+                chk.Checked += (_, _) => OnNodeCheck(true);
+                chk.Unchecked += (_, _) => OnNodeCheck(false);
+                lbNodes.Items.Add(chk);
             }
+            UpdateNodeCnt();
         }
         RenderAssignNodes("");
         searchNode.TextChanged += (_, _) => RenderAssignNodes(searchNode.Text);
@@ -2133,12 +2224,12 @@ public partial class MainWindow : Window
         cols.Children.Add(leftCol);
 
         var rightCol = new DockPanel();
-        var rTitle = new TextBlock { Text = "2. 选择目标浏览器实例（可多选）", Margin = new Thickness(0, 0, 0, 6), FontWeight = FontWeights.SemiBold };
+        var rTitle = new TextBlock { Text = "2. 选择目标浏览器实例（可勾选多个）", Margin = new Thickness(0, 0, 0, 6), FontWeight = FontWeights.SemiBold };
         DockPanel.SetDock(rTitle, Dock.Top);
         rightCol.Children.Add(rTitle);
         var lbProf = new ListBox
         {
-            SelectionMode = SelectionMode.Multiple,
+            SelectionMode = SelectionMode.Single,
             Background = (Brush)Application.Current.Resources["B_Card"],
             BorderBrush = (Brush)Application.Current.Resources["B_Line"],
             Foreground = (Brush)Application.Current.Resources["B_Text"],
@@ -2147,12 +2238,14 @@ public partial class MainWindow : Window
                                          StringComparer.OrdinalIgnoreCase);
         foreach (var nm in allNames)
         {
-            lbProf.Items.Add(new ListBoxItem
+            lbProf.Items.Add(new CheckBox
             {
                 Content = $"{nm}  (固定端口 {Launcher.NodePortFor(nm)})",
                 Tag = nm,
-                IsSelected = tgtSet.Contains(nm),
-                Padding = new Thickness(8, 5, 8, 5),
+                IsChecked = tgtSet.Contains(nm),
+                Foreground = (Brush)Application.Current.Resources["B_Text"],
+                Padding = new Thickness(6, 4, 6, 4),
+                VerticalContentAlignment = VerticalAlignment.Center,
             });
         }
         rightCol.Children.Add(lbProf);
@@ -2175,29 +2268,21 @@ public partial class MainWindow : Window
         var bApply = new Button { Content = "保存节点池", Style = (Style)Application.Current.Resources["BtnPrimary"], IsDefault = true };
         bApply.Click += (_, _) =>
         {
-            foreach (ListBoxItem existing in lbNodes.Items)
-            {
-                if (existing.Tag is string lk && lk.Length > 0)
-                {
-                    if (existing.IsSelected) preSet.Add(lk);
-                    else preSet.Remove(lk);
-                }
-            }
             var pickedLinks = nodes.Select(n => n.link).Where(lk => preSet.Contains(lk)).ToList();
             if (pickedLinks.Count == 0 && prePickedLinks is not null)
                 pickedLinks.AddRange(prePickedLinks);
             if (pickedLinks.Count == 0)
             {
-                MessageBox.Show("请至少选择一个节点。", "分配节点池");
+                MessageBox.Show("请至少勾选一个节点。", "分配节点池");
                 return;
             }
-            var targetInsts = lbProf.Items.OfType<ListBoxItem>()
-                                    .Where(i => i.IsSelected && i.Tag is string s && s.Length > 0)
+            var targetInsts = lbProf.Items.OfType<CheckBox>()
+                                    .Where(i => i.IsChecked == true && i.Tag is string s && s.Length > 0)
                                     .Select(i => (string)i.Tag)
                                     .ToList();
             if (targetInsts.Count == 0)
             {
-                MessageBox.Show("请至少选择一个实例。", "分配节点池");
+                MessageBox.Show("请至少勾选一个实例。", "分配节点池");
                 return;
             }
             bool append = appendChk.IsChecked == true;
@@ -2213,7 +2298,10 @@ public partial class MainWindow : Window
                 foreach (var lk in pickedLinks)
                     if (!merged.Contains(lk, StringComparer.Ordinal)) merged.Add(lk);
                 prof.node = string.Join("|", merged);
+                var nReg = ProxyPrecheck.InferRegionFromNode(prof.node);
+                if (!string.IsNullOrEmpty(nReg)) SmartFingerprint.ApplyRegionDefaults(prof, nReg);
                 Store.SaveProfile(nm, prof);
+                ProxyPrecheck.SyncExitVerdict(nm, prof);
             }
             win.Close();
             RefreshList();
@@ -2324,6 +2412,7 @@ public partial class MainWindow : Window
             if (fixes.Count > 0)
             {
                 Store.SaveProfile(name, p);
+                ProxyPrecheck.SyncExitVerdict(name, p);
                 fixedProfiles++;
                 fixedItems += fixes.Count;
                 logs.AppendLine($"✓ {name}：{string.Join("；", fixes)}");
@@ -2639,25 +2728,88 @@ public partial class MainWindow : Window
         SetStatus("同步已停止");
     }
 
-    // 地域自动联动 (Auto Align)
+    // 地域自动联动 (Auto Align)：兼容传统 proxy 与 节点/节点池 (先实测出口IP，不可达时按节点名称识别国家)
     void MenuAutoAlign_Click(object sender, RoutedEventArgs e)
     {
         var n = NeedSelection();
         if (n is null) return;
         var p = Store.LoadProfile(n);
-        if (string.IsNullOrEmpty(p.proxy)) { MessageBox.Show("当前环境未配置代理，无法自动联动地域。", "地域自动联动"); return; }
+        if (string.IsNullOrWhiteSpace(p.proxy) && string.IsNullOrWhiteSpace(p.node))
+        {
+            MessageBox.Show("当前环境未配置代理或节点，无法自动联动地域。", "地域自动联动");
+            return;
+        }
 
-        SetStatus("正在通过代理探测实际出口并自动补齐地域…");
+        SetStatus("正在根据当前节点/代理自动匹配国家与时区语言…");
         _ = Task.Run(() =>
         {
-            var (ok, ip, country, tz, lang, geo, err) = ProxyPrecheck.AutoAlignRegion(p.proxy, p);
-            Dispatcher.Invoke(() => {
+            bool ok = false;
+            string ip = "", country = "", tz = "", lang = "", geo = "", err = "", srcNote = "";
+
+            if (!string.IsNullOrWhiteSpace(p.proxy))
+            {
+                (ok, ip, country, tz, lang, geo, err) = ProxyPrecheck.AutoAlignRegion(p.proxy, p);
+                srcNote = ok ? $"实测出口 IP: {ip}" : "";
+            }
+            else if (!string.IsNullOrWhiteSpace(p.node))
+            {
+                var workdir = Path.Combine(Path.GetTempPath(), "kz_align_" + Environment.ProcessId);
+                Directory.CreateDirectory(workdir);
+                int tempPort = 11250 + (Environment.ProcessId % 50);
+                var spec = p.node;
+                if (spec.Split('|', StringSplitOptions.RemoveEmptyEntries).Any(s => !s.Trim().Contains("://")))
+                {
+                    var (_, rSo, _) = Py.Run(Paths.NodeProxy, "resolve", "--spec", spec);
+                    if (rSo.Contains("://")) spec = rSo.Trim();
+                }
+                var (rc, _, se) = Py.Run(Paths.NodeProxy, "start", "--node", spec,
+                                         "--port", tempPort.ToString(), "--workdir", workdir);
+                try
+                {
+                    if (rc == 0)
+                    {
+                        (ok, ip, country, tz, lang, geo, err) =
+                            ProxyPrecheck.AutoAlignRegion($"socks5://127.0.0.1:{tempPort}", p);
+                        if (ok) srcNote = $"实测节点出口 IP: {ip}";
+                    }
+                    else
+                    {
+                        err = se.Trim();
+                    }
+                }
+                finally
+                {
+                    Py.Run(Paths.NodeProxy, "stop", "--workdir", workdir);
+                    try { Directory.Delete(workdir, true); } catch { }
+                }
+
+                // 若节点暂不可测或无公网返回，退回到节点名称国家识别
+                if (!ok)
+                {
+                    var nodeReg = ProxyPrecheck.InferRegionFromNode(p.node);
+                    if (!string.IsNullOrEmpty(nodeReg))
+                    {
+                        SmartFingerprint.ApplyRegionDefaults(p, nodeReg);
+                        ok = true;
+                        country = p.region;
+                        tz = p.timezone;
+                        lang = p.lang;
+                        geo = p.geo;
+                        srcNote = "按节点名称自动匹配（未实测出网）";
+                    }
+                }
+            }
+
+            Dispatcher.Invoke(() =>
+            {
                 if (ok)
                 {
                     Store.SaveProfile(n, p);
+                    ProxyPrecheck.SyncExitVerdict(n, p);
                     RefreshList();
-                    TxtHealthReport.Text = $"【地域自动联动成功】\n环境: {n}\n出口 IP: {ip}\n国家/地区: {country}\n时区: {tz}\n语言: {lang}\n经纬度: {geo}";
-                    SetStatus($"已联动更新 {n} 为 {country}");
+                    UpdateInspector();
+                    TxtHealthReport.Text = $"【地域自动联动成功】\n环境: {n}\n依据: {srcNote}\n国家/地区: {country}\n时区: {tz}\n语言: {lang}\n经纬度: {geo}";
+                    SetStatus($"已按节点联动更新 {n} 为 {country}");
                     MessageBox.Show(TxtHealthReport.Text, "地域联动");
                 }
                 else

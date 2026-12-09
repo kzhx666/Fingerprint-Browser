@@ -1,6 +1,6 @@
 {
-  "timestamp": "2026-12-09 14:37:29",
-  "chrome_exe": "D:\\KZBuild\\App_staging\\chrome.exe",
+  "timestamp": "2026-12-09 15:35:51",
+  "chrome_exe": "D:\\KZBuild\\App\\chrome.exe",
   "probe_path": "C:\\KZPublish\\kz-profile-manager\\tests\\probe_full.html",
   "results": {
     "A": {
@@ -47,7 +47,7 @@
       "netinfo": {
         "type": "4g",
         "dl": 8.288,
-        "rtt": 100
+        "rtt": 150
       },
       "storage": {
         "q": 214748364800,
@@ -90,7 +90,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:1334270213 1 udp 2113937151 6cd2314f-3b17-43a8-9824-5ad079ab27de.local 17559 typ host generation 0 ufrag LY18 network-cost 999"
+          "candidate:1066637063 1 udp 2113937151 7c298a22-249a-4307-aafd-b959dbef773b.local 17559 typ host generation 0 ufrag e3AO network-cost 999"
         ],
         "priv": 0
       },
@@ -201,7 +201,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2805069475 1 udp 2113937151 93c03b9b-aa95-462d-afef-b71603564eb5.local 21424 typ host generation 0 ufrag hivR network-cost 999"
+          "candidate:3108654403 1 udp 2113937151 dd81b0a4-fcd6-4d8a-9d74-bb697b5dc8dc.local 21424 typ host generation 0 ufrag DBHL network-cost 999"
         ],
         "priv": 0
       },
@@ -309,7 +309,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2576670292 1 udp 2113937151 a2c05514-0b2e-4c9c-bf75-a0348a3cb9db.local 23546 typ host generation 0 ufrag REZQ network-cost 999"
+          "candidate:2232928829 1 udp 2113937151 d6dd2f7a-27ba-44ed-9e9c-6a5c08ba61ec.local 23546 typ host generation 0 ufrag 3rkX network-cost 999"
         ],
         "priv": 0
       },
@@ -417,7 +417,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:643169804 1 udp 2113937151 5590efe9-efd9-42c9-9690-af1f6ebb1fee.local 27125 typ host generation 0 ufrag ZEXX network-cost 999"
+          "candidate:3381695547 1 udp 2113937151 84eebd31-932e-4b5c-8a1a-789c0df64aad.local 27125 typ host generation 0 ufrag o92A network-cost 999"
         ],
         "priv": 0
       },
@@ -482,7 +482,7 @@
       "netinfo": {
         "type": "4g",
         "dl": 4.0040000000000004,
-        "rtt": 100
+        "rtt": 150
       },
       "storage": {
         "q": 53687091200,
@@ -525,7 +525,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:8644514 1 udp 2113937151 5c3fc044-153b-4fd5-84a9-083dc9174008.local 22891 typ host generation 0 ufrag 891p network-cost 999"
+          "candidate:2734753083 1 udp 2113937151 eaf50253-1c0c-4f36-9289-bf78711651e8.local 22891 typ host generation 0 ufrag UwsB network-cost 999"
         ],
         "priv": 0
       },

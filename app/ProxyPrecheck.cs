@@ -70,12 +70,15 @@ public static class ProxyPrecheck
                 // 使用 .NET 默认严格证书链校验；证书异常会抛异常使预检失败。
             };
             using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            hc.DefaultRequestHeaders.TryAddWithoutValidation(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             var endpoints = new (string url, Action<JsonElement, Result> parse)[]
             {
-                ("https://api.ip.sb/geoip", ParseIpSb),
                 ("https://ipwho.is/", ParseIpWhoIs),
-                ("https://ipinfo.io/json", ParseIpInfo),
                 ("http://ip-api.com/json/?fields=status,countryCode,regionName,city,timezone,lat,lon,org,query", ParseIpApi),
+                ("https://ipinfo.io/json", ParseIpInfo),
+                ("https://api.ip.sb/geoip", ParseIpSb),
             };
             var errs = new System.Collections.Generic.List<string>();
             foreach (var (url, parse) in endpoints)

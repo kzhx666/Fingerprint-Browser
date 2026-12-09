@@ -1125,6 +1125,58 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- 便携交互与快捷增强（百分 / 猫眼风格） -->
+                        <Border Background="{DynamicResource B_Card}" BorderBrush="{DynamicResource B_Line}"
+                                BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="便携交互与效率增强（对标百分 / 猫眼浏览器）" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBlock Text="内核原生注入与 Chrome++ 联动设置，重启实例后生效" FontSize="11.5"
+                                           Foreground="{DynamicResource B_Dim2}" Margin="0,0,0,12"/>
+
+                                <UniformGrid Columns="2" Margin="0,0,0,10">
+                                    <CheckBox x:Name="ChkSetDblClickClose" Content="双击标签页关闭" Margin="0,0,12,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetRightClickClose" Content="右键点击标签关闭（按 Shift 弹出原菜单）" Margin="0,0,0,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetWheelSwitchTab" Content="鼠标滚轮在标签栏切换标签" Margin="0,0,12,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetKeepLastTab" Content="关闭最后标签不关闭窗口（保留新标签）" Margin="0,0,0,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetOpenUrlNewTab" Content="地址栏输入回车在新前台标签页打开" Margin="0,0,12,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetHoverTab" Content="鼠标悬停标签自动切换激活（Hover Tab）" Margin="0,0,0,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetNarrowTabs" Content="窄标签压缩（同时打开数十个标签不溢出一团）" Margin="0,0,12,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetSuperDrag" Content="超级拖拽：拖拽链接/文字到空白处新标签打开或搜索" Margin="0,0,0,8" Click="SettingsToggle_Click"/>
+                                    <CheckBox x:Name="ChkSetShowPassword" Content="查看已保存密码免验证系统登录密码" Margin="0,0,12,0" Click="SettingsToggle_Click"/>
+                                </UniformGrid>
+
+                                <Grid Margin="0,4,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="200"/>
+                                        <ColumnDefinition Width="20"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="书签/文件夹左键打开：" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource B_TextDim}" Margin="0,0,8,0"/>
+                                    <ComboBox x:Name="CmbSetBookmarkOpen" Grid.Column="1" Style="{StaticResource Combo}"
+                                              IsEditable="False" SelectionChanged="CmbSetBookmarkOpen_SelectionChanged"/>
+                                    <TextBlock Grid.Column="3" Text="老板键 (如 Alt+B)：" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource B_TextDim}" Margin="0,0,8,0"/>
+                                    <Grid Grid.Column="4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="TxtSetBossKey" Grid.Column="0" Style="{StaticResource Input}" FontFamily="{StaticResource F_Mono}"/>
+                                        <Button Grid.Column="1" Content="应用" Style="{StaticResource BtnSubtle}" Margin="8,0,0,0" Click="BtnSaveBossKey_Click"/>
+                                    </Grid>
+                                </Grid>
+
+                                <Border Background="{DynamicResource B_Surface}" BorderBrush="{DynamicResource B_Line}"
+                                        BorderThickness="1" CornerRadius="8" Padding="10,8">
+                                    <TextBlock FontSize="11.5" Foreground="{DynamicResource B_TextDim}" TextWrapping="Wrap" LineHeight="18"
+                                               Text="鼠标手势与快捷手势（在实例编辑开启「鼠标手势」生效）：右键拖拽 ←后退 · →前进 · ↑新标签 · ↓复制当前标签 · ↓→关标签 · ↓←恢复关闭标签 · ↓↑刷新 · ↑↓强制刷新 · ↑←/↑→切上/下标签 · →←静音站点；摇杆手势：按住右键点左键=后退 / 按住左键点右键=前进；按住右键滚动滚轮=切换标签；超级拖拽：上/右=前台新标签，下/左=后台新标签（Esc 取消）。"/>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
                         <!-- 默认 UA 画像与外观 -->
                         <Border Background="{DynamicResource B_Card}" BorderBrush="{DynamicResource B_Line}"
                                 BorderThickness="1" CornerRadius="10" Padding="18">

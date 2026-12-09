@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-09 09:32:45",
+  "timestamp": "2026-12-09 14:14:51",
   "chrome_exe": "D:\\KZBuild\\App\\chrome.exe",
   "probe_path": "C:\\KZPublish\\kz-profile-manager\\tests\\probe_full.html",
   "results": {
@@ -90,7 +90,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2468582379 1 udp 2113937151 8716bbc6-bedf-45e8-bef8-1c2c6844eb2c.local 17559 typ host generation 0 ufrag qNHb network-cost 999"
+          "candidate:3370245990 1 udp 2113937151 516b2026-6e27-4ed1-8e26-8a4b26f70137.local 17559 typ host generation 0 ufrag utlg network-cost 999"
         ],
         "priv": 0
       },
@@ -158,7 +158,7 @@
       "netinfo": {
         "type": "4g",
         "dl": 7.0280000000000005,
-        "rtt": 150
+        "rtt": 100
       },
       "storage": {
         "q": 53687091200,
@@ -201,7 +201,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2946688280 1 udp 2113937151 8d075be3-58cf-48e8-ab02-a2de3e268fb7.local 21424 typ host generation 0 ufrag bmPW network-cost 999"
+          "candidate:2684240189 1 udp 2113937151 8c1635ce-d585-44d3-8cad-16fcdc2b818b.local 21424 typ host generation 0 ufrag rRI8 network-cost 999"
         ],
         "priv": 0
       },
@@ -309,7 +309,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2102331412 1 udp 2113937151 5b912d02-a0d1-4014-8888-27a250c246ca.local 23546 typ host generation 0 ufrag nLCQ network-cost 999"
+          "candidate:3297974582 1 udp 2113937151 f9571e1c-0ad6-4f54-9019-9d68415a112c.local 23546 typ host generation 0 ufrag JbAh network-cost 999"
         ],
         "priv": 0
       },
@@ -417,7 +417,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2239019200 1 udp 2113937151 77809aa0-2dc1-45fe-a1b5-ed2e6ba1df66.local 27125 typ host generation 0 ufrag r0/E network-cost 999"
+          "candidate:534773516 1 udp 2113937151 f3aef467-bff1-4b12-bfcc-0a333197c8aa.local 27125 typ host generation 0 ufrag ipyw network-cost 999"
         ],
         "priv": 0
       },
@@ -525,7 +525,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:1205519672 1 udp 2113937151 3da66863-fe13-445b-96bf-15c9c8c3a219.local 22891 typ host generation 0 ufrag 97NY network-cost 999"
+          "candidate:832568520 1 udp 2113937151 4ced56f8-83f8-41f6-aa36-06a832e3fbf9.local 22891 typ host generation 0 ufrag MgKK network-cost 999"
         ],
         "priv": 0
       },

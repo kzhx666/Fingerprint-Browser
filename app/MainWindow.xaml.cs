@@ -2038,6 +2038,33 @@ public partial class MainWindow : Window
             ChkSetEnableCdp.IsChecked = _cfg.enableCdp;
             ChkSetSmartDefault.IsChecked = SmartDefault.Enabled;
 
+            // 便携交互增强（百分/猫眼 + Chrome++）
+            ChkSetDblClickClose.IsChecked = _cfg.doubleClickCloseTab;
+            ChkSetWheelSwitchTab.IsChecked = _cfg.wheelSwitchTab;
+            ChkSetKeepLastTab.IsChecked = _cfg.keepLastTab;
+            ChkSetNarrowTabs.IsChecked = _cfg.narrowTabs;
+            ChkSetSuperDrag.IsChecked = _cfg.superDrag;
+
+            var cp = ChromePlusIni.Load(_cfg.chromeExe);
+            ChkSetRightClickClose.IsChecked = cp.RightClickClose;
+            ChkSetOpenUrlNewTab.IsChecked = cp.OpenUrlNewTab;
+            ChkSetHoverTab.IsChecked = cp.HoverTab;
+            ChkSetShowPassword.IsChecked = cp.ShowPassword;
+            TxtSetBossKey.Text = cp.BossKey;
+
+            CmbSetBookmarkOpen.ItemsSource = new[]
+            {
+                "前台新标签页打开 (推荐)",
+                "后台新标签页打开",
+                "当前标签页直接打开"
+            };
+            CmbSetBookmarkOpen.SelectedIndex = _cfg.bookmarkOpenMode switch
+            {
+                "new_bg" => 1,
+                "current" => 2,
+                _ => 0
+            };
+
             CmbSetUaProfile.ItemsSource = ProductFeatures.UaProfiles.Keys.ToList();
             CmbSetUaProfile.SelectedItem = ProductFeatures.UaProfiles.ContainsKey(_cfg.uaProfile ?? "default")
                 ? _cfg.uaProfile : "default";
@@ -2051,6 +2078,18 @@ public partial class MainWindow : Window
         }
     }
 
+    void SaveChromePlusFromUi()
+    {
+        ChromePlusIni.Save(_cfg.chromeExe, new ChromePlusIni.Settings
+        {
+            RightClickClose = ChkSetRightClickClose.IsChecked == true,
+            OpenUrlNewTab = ChkSetOpenUrlNewTab.IsChecked == true,
+            HoverTab = ChkSetHoverTab.IsChecked == true,
+            ShowPassword = ChkSetShowPassword.IsChecked == true,
+            BossKey = TxtSetBossKey.Text.Trim()
+        });
+    }
+
     void SettingsToggle_Click(object sender, RoutedEventArgs e)
     {
         if (_loadingSettings) return;
@@ -2062,13 +2101,40 @@ public partial class MainWindow : Window
         _cfg.enableCdp = ChkSetEnableCdp.IsChecked == true;
         SmartDefault.Enabled = ChkSetSmartDefault.IsChecked == true;
 
+        _cfg.doubleClickCloseTab = ChkSetDblClickClose.IsChecked == true;
+        _cfg.wheelSwitchTab = ChkSetWheelSwitchTab.IsChecked == true;
+        _cfg.keepLastTab = ChkSetKeepLastTab.IsChecked == true;
+        _cfg.narrowTabs = ChkSetNarrowTabs.IsChecked == true;
+        _cfg.superDrag = ChkSetSuperDrag.IsChecked == true;
+
         MenuProxyPrecheck.IsChecked = _cfg.proxyPrecheck;
         MenuRegionCheck.IsChecked = _cfg.regionCheck;
         MenuRegionBlock.IsChecked = _cfg.regionCheckBlock;
         MenuSmartDefault.IsChecked = SmartDefault.Enabled;
 
         Store.SaveConfig(_cfg);
-        SetStatus("系统与安全策略已保存");
+        SaveChromePlusFromUi();
+        SetStatus("系统策略与便携增强设置已保存");
+    }
+
+    void CmbSetBookmarkOpen_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSettings) return;
+        _cfg.bookmarkOpenMode = CmbSetBookmarkOpen.SelectedIndex switch
+        {
+            1 => "new_bg",
+            2 => "current",
+            _ => "new_fg"
+        };
+        Store.SaveConfig(_cfg);
+        SetStatus("书签打开方式已保存（重启实例生效）");
+    }
+
+    void BtnSaveBossKey_Click(object sender, RoutedEventArgs e)
+    {
+        SaveChromePlusFromUi();
+        var k = TxtSetBossKey.Text.Trim();
+        SetStatus(string.IsNullOrEmpty(k) ? "已清空老板键" : $"老板键已设置为 {k}（重启实例生效）");
     }
 
     void BtnBrowseKernel_Click(object sender, RoutedEventArgs e)

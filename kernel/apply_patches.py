@@ -1021,26 +1021,38 @@ def patch_bookmark_new_tab(src_root: Path, rep: Report):
         applied_bar = False
         if alt_path.exists():
             text = read_file(alt_path)
-            if "bookmarks-current-tab" not in text:
-                text = insert_after_first_include(
-                    text, '#include "base/command_line.h"')
-                text = sub_required(
-                    text,
-                    r'(void DesktopBookmarkBarActionAdapter::OpenBookmark\(\n'
-                    r'\s*const bookmarks::BookmarkNode\* node,\n'
-                    r'\s*ui::mojom::WindowOpenDisposition disposition\) \{\n'
-                    r'\s*)if \(!node\) \{\n\s*return;\n\s*\}',
-                    r'\1'
-                    r'  // PATCH: plain left-click opens bookmarks in a new tab\n'
-                    r'  if (disposition ==\n'
-                    r'          ui::mojom::WindowOpenDisposition::kCurrentTab &&\n'
-                    r'      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
-                    r'          "bookmarks-current-tab")) {\n'
-                    r'    disposition =\n'
-                    r'        ui::mojom::WindowOpenDisposition::kNewForegroundTab;\n'
-                    r'  }\n'
-                    r'  if (!node) {\n    return;\n  }',
-                    "OpenBookmark disposition (main)")
+            if "bookmarks-bg-tab" not in text:
+                if "bookmarks-current-tab" not in text:
+                    text = insert_after_first_include(
+                        text, '#include "base/command_line.h"')
+                    text = sub_required(
+                        text,
+                        r'(void DesktopBookmarkBarActionAdapter::OpenBookmark\(\n'
+                        r'\s*const bookmarks::BookmarkNode\* node,\n'
+                        r'\s*ui::mojom::WindowOpenDisposition disposition\) \{\n'
+                        r'\s*)if \(!node\) \{\n\s*return;\n\s*\}',
+                        r'\1'
+                        r'  // PATCH: plain left-click opens bookmarks in a new tab\n'
+                        r'  if (disposition ==\n'
+                        r'          ui::mojom::WindowOpenDisposition::kCurrentTab &&\n'
+                        r'      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                        r'          "bookmarks-current-tab")) {\n'
+                        r'    disposition =\n'
+                        r'        base::CommandLine::ForCurrentProcess()->HasSwitch("bookmarks-bg-tab")\n'
+                        r'            ? ui::mojom::WindowOpenDisposition::kNewBackgroundTab\n'
+                        r'            : ui::mojom::WindowOpenDisposition::kNewForegroundTab;\n'
+                        r'  }\n'
+                        r'  if (!node) {\n    return;\n  }',
+                        "OpenBookmark disposition (main)")
+                else:
+                    text = sub_required(
+                        text,
+                        r'    disposition =\n\s*ui::mojom::WindowOpenDisposition::kNewForegroundTab;',
+                        r'    disposition =\n'
+                        r'        base::CommandLine::ForCurrentProcess()->HasSwitch("bookmarks-bg-tab")\n'
+                        r'            ? ui::mojom::WindowOpenDisposition::kNewBackgroundTab\n'
+                        r'            : ui::mojom::WindowOpenDisposition::kNewForegroundTab;',
+                        "OpenBookmark bg-tab upgrade")
                 write_file(alt_path, text)
             applied_bar = True
         elif path.exists():
@@ -1084,19 +1096,42 @@ def patch_bookmark_new_tab(src_root: Path, rep: Report):
                                 "bookmark_menu_delegate.cc")
         if menu_path.exists():
             mt = read_file(menu_path)
-            if "bookmarks-current-tab" not in mt:
-                old_cmd = ('  WindowOpenDisposition initial_disposition =\n'
-                           '      ui::DispositionFromEventFlags(mouse_event_flags);')
-                new_cmd = ('  WindowOpenDisposition initial_disposition =\n'
-                           '      ui::DispositionFromEventFlags(mouse_event_flags);\n'
-                           '  // PATCH: bookmark folder menu left-click opens in new foreground tab\n'
-                           '  if (initial_disposition == WindowOpenDisposition::kCurrentTab &&\n'
-                           '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
-                           '          "bookmarks-current-tab")) {\n'
-                           '    initial_disposition = WindowOpenDisposition::kNewForegroundTab;\n'
-                           '  }')
-                if old_cmd in mt:
-                    mt = mt.replace(old_cmd, new_cmd, 1)
+            if "bookmarks-bg-tab" not in mt:
+                old_cmd_160 = ('  ui::mojom::WindowOpenDisposition initial_disposition =\n'
+                               '      ui::DispositionFromEventFlags(mouse_event_flags);')
+                new_cmd_160 = ('  ui::mojom::WindowOpenDisposition initial_disposition =\n'
+                               '      ui::DispositionFromEventFlags(mouse_event_flags);\n\n'
+                               '  // PATCH: bookmark folder menu left-click opens in new tab\n'
+                               '  if (id != IDC_BOOKMARK_BAR_OPEN_ALL &&\n'
+                               '      id != IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP &&\n'
+                               '      initial_disposition == ui::mojom::WindowOpenDisposition::kCurrentTab &&\n'
+                               '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                               '          "bookmarks-current-tab")) {\n'
+                               '    initial_disposition =\n'
+                               '        base::CommandLine::ForCurrentProcess()->HasSwitch("bookmarks-bg-tab")\n'
+                               '            ? ui::mojom::WindowOpenDisposition::kNewBackgroundTab\n'
+                               '            : ui::mojom::WindowOpenDisposition::kNewForegroundTab;\n'
+                               '  }')
+                old_cmd_158 = ('  WindowOpenDisposition initial_disposition =\n'
+                               '      ui::DispositionFromEventFlags(mouse_event_flags);')
+                new_cmd_158 = ('  WindowOpenDisposition initial_disposition =\n'
+                               '      ui::DispositionFromEventFlags(mouse_event_flags);\n'
+                               '  // PATCH: bookmark folder menu left-click opens in new tab\n'
+                               '  if (id != IDC_BOOKMARK_BAR_OPEN_ALL &&\n'
+                               '      id != IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP &&\n'
+                               '      initial_disposition == WindowOpenDisposition::kCurrentTab &&\n'
+                               '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                               '          "bookmarks-current-tab")) {\n'
+                               '    initial_disposition =\n'
+                               '        base::CommandLine::ForCurrentProcess()->HasSwitch("bookmarks-bg-tab")\n'
+                               '            ? WindowOpenDisposition::kNewBackgroundTab\n'
+                               '            : WindowOpenDisposition::kNewForegroundTab;\n'
+                               '  }')
+                if old_cmd_160 in mt:
+                    mt = mt.replace(old_cmd_160, new_cmd_160, 1)
+                    write_file(menu_path, mt)
+                elif old_cmd_158 in mt:
+                    mt = mt.replace(old_cmd_158, new_cmd_158, 1)
                     write_file(menu_path, mt)
         rep.record(name, "APPLIED")
     except Exception as e:  # noqa: BLE001
@@ -1109,34 +1144,168 @@ def patch_bookmark_new_tab(src_root: Path, rep: Report):
 
 def patch_dblclick_close(src_root: Path, rep: Report):
     name = "double-click tab to close"
-    path = src_root / "chrome/browser/ui/views/tabs/tab.cc"
-    if not path.exists():
+    tab_h = src_root / "chrome/browser/ui/views/tabs/tab.h"
+    tab_cc = src_root / "chrome/browser/ui/views/tabs/tab.cc"
+    tv_h = src_root / "chrome/browser/ui/views/tabs/common/tab_view.h"
+    tv_cc = src_root / "chrome/browser/ui/views/tabs/common/tab_view.cc"
+    if not tab_cc.exists():
         rep.record(name, "FAILED", "tab.cc missing")
         return
     try:
-        text = read_file(path)
-        if "no-dblclick-tab-close" not in text:
-            text = insert_after_first_include(
-                text,
+        did_write = False
+        if tab_h.exists():
+            th = read_file(tab_h)
+            if "last_left_press_time_" not in th:
+                th = insert_after_first_include(
+                    th, '#include "base/time/time.h"  // PATCH:dblclick-close')
+                th = sub_required(
+                    th,
+                    r'(  bool shift_pressed_on_mouse_down_ = false;\n  bool should_fill_background_tab_color_ = false;\n)',
+                    r'\1  base::TimeTicks last_left_press_time_;  // PATCH:dblclick-close\n'
+                    r'  gfx::Point last_left_press_loc_;        // PATCH:dblclick-close\n',
+                    "tab.h fields")
+                write_file(tab_h, th)
+                did_write = True
+
+        tc = read_file(tab_cc)
+        if "last_left_press_time_" not in tc:
+            tc = insert_after_first_include(
+                tc,
                 '#include "ui/events/event_constants.h"',
                 '#include "base/command_line.h"')
-            text = sub_required(
-                text,
-                r'(bool Tab::OnMousePressed\(const ui::MouseEvent& event\) \{\n)',
-                r'\1'
-                r'  // PATCH: double-click closes the tab\n'
-                r'  if (event.IsOnlyLeftMouseButton() &&\n'
-                r'      (event.flags() & ui::EF_IS_DOUBLE_CLICK) &&\n'
-                r'      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
-                r'          "no-dblclick-tab-close")) {\n'
-                r'    controller_->CloseTab(this, CloseTabSource::kFromMouse);\n'
-                r'    return true;\n'
-                r'  }\n',
-                "Tab::OnMousePressed")
-            write_file(path, text)
-            rep.record(name, "APPLIED")
-            return
-        rep.record(name, "ALREADY")
+            if "PATCH: double-click closes the tab\n" in tc:
+                tc = sub_required(
+                    tc,
+                    r'  // PATCH: double-click closes the tab\n'
+                    r'  if \(event\.IsOnlyLeftMouseButton\(\) &&\n'
+                    r'      \(event\.flags\(\) & ui::EF_IS_DOUBLE_CLICK\) &&\n'
+                    r'      !base::CommandLine::ForCurrentProcess\(\)->HasSwitch\(\n'
+                    r'          "no-dblclick-tab-close"\)\) \{\n'
+                    r'    controller_->CloseTab\(this, CloseTabSource::kFromMouse\);\n'
+                    r'    return true;\n'
+                    r'  \}\n',
+                    '  // PATCH: double-click closes the tab (timestamp fallback handles Chromium 160\n'
+                    '  // TabDragController::SetCapture stripping EF_IS_DOUBLE_CLICK on click 2)\n'
+                    '  if (event.IsOnlyLeftMouseButton() &&\n'
+                    '      !event.IsShiftDown() && !event.IsControlDown() && !event.IsAltDown() &&\n'
+                    '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                    '          "no-dblclick-tab-close")) {\n'
+                    '    const base::TimeTicks now = event.time_stamp();\n'
+                    '    const int dx = event.x() - last_left_press_loc_.x();\n'
+                    '    const int dy = event.y() - last_left_press_loc_.y();\n'
+                    '    const bool is_dbl =\n'
+                    '        (event.flags() & ui::EF_IS_DOUBLE_CLICK) ||\n'
+                    '        (!last_left_press_time_.is_null() &&\n'
+                    '         (now - last_left_press_time_) <= base::Milliseconds(450) &&\n'
+                    '         dx >= -6 && dx <= 6 && dy >= -6 && dy <= 6);\n'
+                    '    if (is_dbl) {\n'
+                    '      last_left_press_time_ = base::TimeTicks();\n'
+                    '      if (!closing()) {\n'
+                    '        controller_->CloseTab(this, CloseTabSource::kFromMouse);\n'
+                    '      }\n'
+                    '      return true;\n'
+                    '    }\n'
+                    '    last_left_press_time_ = now;\n'
+                    '    last_left_press_loc_ = event.location();\n'
+                    '  } else {\n'
+                    '    last_left_press_time_ = base::TimeTicks();\n'
+                    '  }\n',
+                    "Tab::OnMousePressed upgrade")
+            else:
+                tc = sub_required(
+                    tc,
+                    r'(bool Tab::OnMousePressed\(const ui::MouseEvent& event\) \{\n)',
+                    r'\1'
+                    '  // PATCH: double-click closes the tab (timestamp fallback handles Chromium 160\n'
+                    '  // TabDragController::SetCapture stripping EF_IS_DOUBLE_CLICK on click 2)\n'
+                    '  if (event.IsOnlyLeftMouseButton() &&\n'
+                    '      !event.IsShiftDown() && !event.IsControlDown() && !event.IsAltDown() &&\n'
+                    '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                    '          "no-dblclick-tab-close")) {\n'
+                    '    const base::TimeTicks now = event.time_stamp();\n'
+                    '    const int dx = event.x() - last_left_press_loc_.x();\n'
+                    '    const int dy = event.y() - last_left_press_loc_.y();\n'
+                    '    const bool is_dbl =\n'
+                    '        (event.flags() & ui::EF_IS_DOUBLE_CLICK) ||\n'
+                    '        (!last_left_press_time_.is_null() &&\n'
+                    '         (now - last_left_press_time_) <= base::Milliseconds(450) &&\n'
+                    '         dx >= -6 && dx <= 6 && dy >= -6 && dy <= 6);\n'
+                    '    if (is_dbl) {\n'
+                    '      last_left_press_time_ = base::TimeTicks();\n'
+                    '      if (!closing()) {\n'
+                    '        controller_->CloseTab(this, CloseTabSource::kFromMouse);\n'
+                    '      }\n'
+                    '      return true;\n'
+                    '    }\n'
+                    '    last_left_press_time_ = now;\n'
+                    '    last_left_press_loc_ = event.location();\n'
+                    '  } else {\n'
+                    '    last_left_press_time_ = base::TimeTicks();\n'
+                    '  }\n',
+                    "Tab::OnMousePressed")
+            tc = tc.replace(
+                'bool Tab::OnMouseDragged(const ui::MouseEvent& event) {\n',
+                'bool Tab::OnMouseDragged(const ui::MouseEvent& event) {\n'
+                '  last_left_press_time_ = base::TimeTicks();  // PATCH:dblclick-close\n', 1)
+            write_file(tab_cc, tc)
+            did_write = True
+
+        if tv_h.exists() and tv_cc.exists():
+            tvh = read_file(tv_h)
+            if "last_left_press_time_" not in tvh:
+                tvh = insert_after_first_include(
+                    tvh,
+                    '#include "base/time/time.h"  // PATCH:dblclick-close',
+                    '#include "ui/gfx/geometry/point.h"  // PATCH:dblclick-close')
+                tvh = sub_required(
+                    tvh,
+                    r'(  bool shift_pressed_on_mouse_down_ = false;\n  bool should_fill_background_tab_color_ = false;\n)',
+                    r'\1  base::TimeTicks last_left_press_time_;  // PATCH:dblclick-close\n'
+                    r'  gfx::Point last_left_press_loc_;        // PATCH:dblclick-close\n',
+                    "tab_view.h fields")
+                write_file(tv_h, tvh)
+                did_write = True
+
+            tvc = read_file(tv_cc)
+            if "no-dblclick-tab-close" not in tvc:
+                tvc = insert_after_first_include(
+                    tvc, '#include "base/command_line.h"  // PATCH:dblclick-close')
+                tvc = sub_required(
+                    tvc,
+                    r'(bool TabView::OnMousePressed\(const ui::MouseEvent& event\) \{\n\s*CHECK\(collection_node_\);\n\n\s*auto\* controller = collection_node_->GetController\(\);\n)',
+                    r'\1'
+                    '  // PATCH: double-click closes the tab in vertical/unified TabView\n'
+                    '  if (event.IsOnlyLeftMouseButton() &&\n'
+                    '      !event.IsShiftDown() && !event.IsControlDown() && !event.IsAltDown() &&\n'
+                    '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                    '          "no-dblclick-tab-close")) {\n'
+                    '    const base::TimeTicks now = event.time_stamp();\n'
+                    '    const int dx = event.x() - last_left_press_loc_.x();\n'
+                    '    const int dy = event.y() - last_left_press_loc_.y();\n'
+                    '    const bool is_dbl =\n'
+                    '        (event.flags() & ui::EF_IS_DOUBLE_CLICK) ||\n'
+                    '        (!last_left_press_time_.is_null() &&\n'
+                    '         (now - last_left_press_time_) <= base::Milliseconds(450) &&\n'
+                    '         dx >= -6 && dx <= 6 && dy >= -6 && dy <= 6);\n'
+                    '    if (is_dbl) {\n'
+                    '      last_left_press_time_ = base::TimeTicks();\n'
+                    '      controller->CloseTab(GetTabInterface(), CloseTabSource::kFromMouse);\n'
+                    '      return true;\n'
+                    '    }\n'
+                    '    last_left_press_time_ = now;\n'
+                    '    last_left_press_loc_ = event.location();\n'
+                    '  } else {\n'
+                    '    last_left_press_time_ = base::TimeTicks();\n'
+                    '  }\n',
+                    "TabView::OnMousePressed")
+                tvc = tvc.replace(
+                    'bool TabView::OnMouseDragged(const ui::MouseEvent& event) {\n',
+                    'bool TabView::OnMouseDragged(const ui::MouseEvent& event) {\n'
+                    '  last_left_press_time_ = base::TimeTicks();  // PATCH:dblclick-close\n', 1)
+                write_file(tv_cc, tvc)
+                did_write = True
+
+        rep.record(name, "APPLIED" if did_write else "ALREADY")
     except Exception as e:  # noqa: BLE001
         rep.record(name, "FAILED", str(e))
 
@@ -2511,19 +2680,19 @@ _UI_BATCH1_EDITS = [
     (
         'chrome/browser/ui/views/frame/browser_view.cc',
         '  // views::ClientView::ViewHierarchyChanged();\n}\n\nvoid BrowserView::AddedToWidget() {\n  // BrowserView may be added to a widget more than once if the user changes\n  // themes after starting the browser. Do not re-initialize BrowserView in\n',
-        '  // views::ClientView::ViewHierarchyChanged();\n}\n\n// PATCH:mouse-gestures - right-button drag gestures over the page area.\n//   L = back, R = forward, DR = close tab, DU = reload.\n// Enabled with --mouse-gestures so it can be turned off per instance.\nclass MouseGestureHandler : public ui::EventHandler {\n public:\n  explicit MouseGestureHandler(BrowserWindowInterface* browser)\n      : browser_(browser) {}\n\n  MouseGestureHandler(const MouseGestureHandler&) = delete;\n  MouseGestureHandler& operator=(const MouseGestureHandler&) = delete;\n\n  void OnMouseEvent(ui::MouseEvent* event) override {\n    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("mouse-gestures")) {\n      return;\n    }\n    switch (event->type()) {\n      case ui::EventType::kMousePressed:\n        if (event->IsOnlyRightMouseButton()) {\n          tracking_ = true;\n          path_.clear();\n          last_point_ = event->location();\n        }\n        break;\n      case ui::EventType::kMouseDragged:\n        if (tracking_) {\n          AppendDirection(event->location());\n        }\n        break;\n      case ui::EventType::kMouseReleased:\n        if (tracking_ && event->IsOnlyRightMouseButton()) {\n          tracking_ = false;\n          if (!path_.empty()) {\n            // A gesture was drawn: swallow the release so the context menu\n            // does not pop up on top of the action.\n            event->StopPropagation();\n            Execute(path_);\n          }\n        }\n        break;\n      default:\n        break;\n    }\n  }\n\n private:\n  static int AbsDelta(int value) { return value < 0 ? -value : value; }\n\n  void AppendDirection(const gfx::Point& point) {\n    constexpr int kThreshold = 24;\n    const gfx::Vector2d delta = point - last_point_;\n    if (AbsDelta(delta.x()) < kThreshold && AbsDelta(delta.y()) < kThreshold) {\n      return;\n    }\n    char16_t direction;\n    if (AbsDelta(delta.x()) >= AbsDelta(delta.y())) {\n      direction = delta.x() > 0 ? u\'R\' : u\'L\';\n    } else {\n      direction = delta.y() > 0 ? u\'D\' : u\'U\';\n    }\n    if (path_.empty() || path_.back() != direction) {\n      path_.push_back(direction);\n    }\n    last_point_ = point;\n  }\n\n  void Execute(const std::u16string& path) {\n    if (!browser_) {\n      return;\n    }\n    if (path == u"L") {\n      chrome::GoBack(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"R") {\n      chrome::GoForward(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"DR") {\n      chrome::CloseTab(browser_);\n    } else if (path == u"DU") {\n      chrome::Reload(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"U") {\n      chrome::ExecuteCommand(browser_, IDC_NEW_TAB);\n    } else if (path == u"UL") {\n      chrome::ExecuteCommand(browser_, IDC_SELECT_PREVIOUS_TAB);\n    } else if (path == u"UR") {\n      chrome::ExecuteCommand(browser_, IDC_SELECT_NEXT_TAB);\n    } else if (path == u"DL") {\n      chrome::ExecuteCommand(browser_, IDC_RESTORE_TAB);\n    }\n  }\n\n  raw_ptr<BrowserWindowInterface> browser_;\n  bool tracking_ = false;\n  gfx::Point last_point_;\n  std::u16string path_;\n};\n\nvoid BrowserView::AddedToWidget() {\n  // BrowserView may be added to a widget more than once if the user changes\n  // themes after starting the browser. Do not re-initialize BrowserView in\n',
+        '  // views::ClientView::ViewHierarchyChanged();\n}\n\n// PATCH:mouse-gestures - Cent/Catsxp style right-button gestures, left/right\n// rocker gestures, and right-button + scroll wheel tab switching.\n//   L = back, R = forward, U = new tab, D = duplicate tab, DR = close tab,\n//   DL = restore closed tab, DU = reload, UD = hard reload, UL = prev tab,\n//   UR = next tab, RL = mute/unmute site.\n//   Rocker: hold R + click L = back; hold L + click R = forward.\n//   Wheel:  hold R + wheel up/down = prev/next tab.\n// Enabled with --mouse-gestures so it can be turned off per instance.\nclass MouseGestureHandler : public ui::EventHandler {\n public:\n  explicit MouseGestureHandler(BrowserWindowInterface* browser)\n      : browser_(browser) {}\n\n  MouseGestureHandler(const MouseGestureHandler&) = delete;\n  MouseGestureHandler& operator=(const MouseGestureHandler&) = delete;\n\n  void OnMouseEvent(ui::MouseEvent* event) override {\n    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("mouse-gestures")) {\n      return;\n    }\n    const bool r_down = (event->flags() & ui::EF_RIGHT_MOUSE_BUTTON) != 0;\n    const bool l_down = (event->flags() & ui::EF_LEFT_MOUSE_BUTTON) != 0;\n\n    switch (event->type()) {\n      case ui::EventType::kMousePressed:\n        if (event->IsOnlyRightMouseButton()) {\n          tracking_ = true;\n          swallow_right_release_ = false;\n          path_.clear();\n          last_point_ = event->root_location();\n        } else if (tracking_ && event->IsLeftMouseButton() && r_down) {\n          // Rocker gesture: hold right + click left => Go Back\n          swallow_right_release_ = true;\n          path_.clear();\n          event->StopPropagation();\n          if (browser_) {\n            chrome::GoBack(browser_, WindowOpenDisposition::kCurrentTab);\n          }\n        } else if (event->IsRightMouseButton() && l_down) {\n          // Rocker gesture: hold left + click right => Go Forward\n          swallow_right_release_ = true;\n          tracking_ = false;\n          path_.clear();\n          event->StopPropagation();\n          if (browser_) {\n            chrome::GoForward(browser_, WindowOpenDisposition::kCurrentTab);\n          }\n        }\n        break;\n      case ui::EventType::kMouseDragged:\n        if (tracking_ && r_down && !swallow_right_release_) {\n          AppendDirection(event->root_location());\n        }\n        break;\n      case ui::EventType::kMousewheel:\n        if (tracking_ && r_down && event->IsMouseWheelEvent()) {\n          const auto* wheel = event->AsMouseWheelEvent();\n          if (wheel && wheel->y_offset() != 0 && browser_) {\n            swallow_right_release_ = true;\n            path_.clear();\n            chrome::ExecuteCommand(\n                browser_, wheel->y_offset() > 0 ? IDC_SELECT_PREVIOUS_TAB\n                                                : IDC_SELECT_NEXT_TAB);\n            event->StopPropagation();\n          }\n        }\n        break;\n      case ui::EventType::kMouseReleased:\n        if (event->IsRightMouseButton()) {\n          const bool should_swallow = swallow_right_release_ || !path_.empty();\n          const std::u16string exec_path = path_;\n          tracking_ = false;\n          swallow_right_release_ = false;\n          path_.clear();\n          if (should_swallow) {\n            event->StopPropagation();\n            if (!exec_path.empty()) {\n              Execute(exec_path);\n            }\n          }\n        }\n        break;\n      default:\n        break;\n    }\n  }\n\n private:\n  static int AbsDelta(int value) { return value < 0 ? -value : value; }\n\n  void AppendDirection(const gfx::Point& point) {\n    constexpr int kThreshold = 24;\n    const gfx::Vector2d delta = point - last_point_;\n    if (AbsDelta(delta.x()) < kThreshold && AbsDelta(delta.y()) < kThreshold) {\n      return;\n    }\n    char16_t direction;\n    if (AbsDelta(delta.x()) >= AbsDelta(delta.y())) {\n      direction = delta.x() > 0 ? u\'R\' : u\'L\';\n    } else {\n      direction = delta.y() > 0 ? u\'D\' : u\'U\';\n    }\n    if (path_.empty() || path_.back() != direction) {\n      path_.push_back(direction);\n    }\n    last_point_ = point;\n  }\n\n  void Execute(const std::u16string& path) {\n    if (!browser_) {\n      return;\n    }\n    if (path == u"L") {\n      chrome::GoBack(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"R") {\n      chrome::GoForward(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"DR") {\n      chrome::CloseTab(browser_);\n    } else if (path == u"DU") {\n      chrome::Reload(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"UD") {\n      chrome::ExecuteCommand(browser_, IDC_RELOAD_BYPASSING_CACHE);\n    } else if (path == u"U") {\n      chrome::ExecuteCommand(browser_, IDC_NEW_TAB);\n    } else if (path == u"D") {\n      chrome::ExecuteCommand(browser_, IDC_DUPLICATE_TAB);\n    } else if (path == u"UL") {\n      chrome::ExecuteCommand(browser_, IDC_SELECT_PREVIOUS_TAB);\n    } else if (path == u"UR") {\n      chrome::ExecuteCommand(browser_, IDC_SELECT_NEXT_TAB);\n    } else if (path == u"DL") {\n      chrome::ExecuteCommand(browser_, IDC_RESTORE_TAB);\n    } else if (path == u"RL") {\n      chrome::ExecuteCommand(browser_, IDC_WINDOW_MUTE_SITE);\n    }\n  }\n\n  raw_ptr<BrowserWindowInterface> browser_;\n  bool tracking_ = false;\n  bool swallow_right_release_ = false;\n  gfx::Point last_point_;\n  std::u16string path_;\n};\n\nvoid BrowserView::AddedToWidget() {\n  // BrowserView may be added to a widget more than once if the user changes\n  // themes after starting the browser. Do not re-initialize BrowserView in\n',
         'B11 mouse-gestures browser_view.cc #1',
     ),
     (
         'chrome/browser/ui/views/frame/browser_view.cc',
         '  }\n\n  views::ClientView::AddedToWidget();\n\n#if BUILDFLAG(IS_WIN)\n  // Register for screen capture exclusion updates. This is specific to\n',
-        '  }\n\n  views::ClientView::AddedToWidget();\n\n  // PATCH:mouse-gestures\n  if (GetWidget() && !mouse_gesture_handler_) {\n    mouse_gesture_handler_ = std::make_unique<MouseGestureHandler>(browser_);\n    GetWidget()->GetRootView()->AddPreTargetHandler(mouse_gesture_handler_.get());\n  }\n\n#if BUILDFLAG(IS_WIN)\n  // Register for screen capture exclusion updates. This is specific to\n',
+        '  }\n\n  views::ClientView::AddedToWidget();\n\n  // PATCH:mouse-gestures\n  if (GetWidget() && !mouse_gesture_handler_) {\n    mouse_gesture_handler_ = std::make_unique<MouseGestureHandler>(browser_);\n#if defined(USE_AURA)\n    aura::Window* target_win = GetNativeWindow()\n        ? (GetNativeWindow()->GetRootWindow() ? GetNativeWindow()->GetRootWindow()\n                                              : GetNativeWindow())\n        : nullptr;\n    if (target_win) {\n      target_win->AddPreTargetHandler(mouse_gesture_handler_.get(),\n                                      ui::EventTarget::Priority::kSystem);\n    } else {\n      GetWidget()->GetRootView()->AddPreTargetHandler(\n          mouse_gesture_handler_.get());\n    }\n#else\n    GetWidget()->GetRootView()->AddPreTargetHandler(\n        mouse_gesture_handler_.get());\n#endif\n  }\n\n#if BUILDFLAG(IS_WIN)\n  // Register for screen capture exclusion updates. This is specific to\n',
         'B11 mouse-gestures browser_view.cc #2',
     ),
     (
         'chrome/browser/ui/views/frame/browser_view.cc',
         '#if BUILDFLAG(IS_WIN)\n  pip_exclusion_observer_.reset();\n#endif\n\n  focus_manager_observation_.Reset();\n}\n',
-        '#if BUILDFLAG(IS_WIN)\n  pip_exclusion_observer_.reset();\n#endif\n\n  // PATCH:mouse-gestures\n  if (mouse_gesture_handler_) {\n    if (GetWidget() && GetWidget()->GetRootView()) {\n      GetWidget()->GetRootView()->RemovePreTargetHandler(\n          mouse_gesture_handler_.get());\n    }\n    mouse_gesture_handler_.reset();\n  }\n\n  focus_manager_observation_.Reset();\n}\n',
+        '#if BUILDFLAG(IS_WIN)\n  pip_exclusion_observer_.reset();\n#endif\n\n  // PATCH:mouse-gestures\n  if (mouse_gesture_handler_) {\n#if defined(USE_AURA)\n    aura::Window* target_win = GetNativeWindow()\n        ? (GetNativeWindow()->GetRootWindow() ? GetNativeWindow()->GetRootWindow()\n                                              : GetNativeWindow())\n        : nullptr;\n    if (target_win) {\n      target_win->RemovePreTargetHandler(mouse_gesture_handler_.get());\n    }\n#endif\n    if (GetWidget() && GetWidget()->GetRootView()) {\n      GetWidget()->GetRootView()->RemovePreTargetHandler(\n          mouse_gesture_handler_.get());\n    }\n    mouse_gesture_handler_.reset();\n  }\n\n  focus_manager_observation_.Reset();\n}\n',
         'B11 mouse-gestures browser_view.cc #3',
     ),
     (
@@ -5744,10 +5913,110 @@ void BrowserView::KzApplyRailVisibility() {
 
 
 
+def patch_super_drag(src_root: Path, rep: Report):
+    name = "super drag links and text to new tab"
+    p = src_root / "content/browser/web_contents/web_contents_view_aura.cc"
+    if not p.exists():
+        rep.record(name, "FAILED", "web_contents_view_aura.cc missing")
+        return
+    try:
+        t = read_file(p)
+        if "PATCH:super-drag" in t:
+            rep.record(name, "ALREADY")
+            return
+        t = insert_after_first_include(
+            t,
+            '#include "base/strings/escape.h"                  // PATCH:super-drag',
+            '#include "base/strings/string_util.h"             // PATCH:super-drag',
+            '#include "base/strings/utf_string_conversions.h"  // PATCH:super-drag',
+            '#include "ui/base/window_open_disposition.h"       // PATCH:super-drag')
+        t = sub_required(
+            t,
+            r'(#include "ui/base/ui_base_features\.h"\n)',
+            r'\1#if BUILDFLAG(IS_WIN)\n#include <windows.h>  // PATCH:super-drag\n#endif\n',
+            "super-drag win header")
+        t = sub_required(
+            t,
+            r'(  DragOperation result_op = DragOperation::kNone;\n  \{\n)',
+            r'  DragOperation result_op = DragOperation::kNone;\n'
+            r'  gfx::Point super_drag_start;  // PATCH:super-drag\n  {\n',
+            "super-drag start decl")
+        t = sub_required(
+            t,
+            r'(    base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;\n)',
+            r'    super_drag_start = trusted_location;  // PATCH:super-drag\n\1',
+            "super-drag capture start")
+        t = sub_required(
+            t,
+            r'(  EndDragAfterNativeLoop\(std::move\(source_rwh_weak_ptr\), result_op\);\n\})',
+            '  EndDragAfterNativeLoop(std::move(source_rwh_weak_ptr), result_op);\n\n'
+            '  // PATCH:super-drag - Cent/Catsxp style Super Drag\n'
+            '  if (result_op == DragOperation::kNone &&\n'
+            '      !base::CommandLine::ForCurrentProcess()->HasSwitch("no-super-drag") &&\n'
+            '      web_contents_) {\n'
+            '    bool esc_down = false;\n'
+            '#if BUILDFLAG(IS_WIN)\n'
+            '    esc_down = (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;\n'
+            '#endif\n'
+            '    gfx::Point end_loc = aura::Env::GetInstance()->last_mouse_location();\n'
+            '    gfx::NativeView cview = GetContentNativeView();\n'
+            '    const int dx = end_loc.x() - super_drag_start.x();\n'
+            '    const int dy = end_loc.y() - super_drag_start.y();\n'
+            '    const int adx = dx < 0 ? -dx : dx;\n'
+            '    const int ady = dy < 0 ? -dy : dy;\n'
+            '    if (!esc_down && cview && cview->GetBoundsInScreen().Contains(end_loc) &&\n'
+            '        (adx >= 16 || ady >= 16)) {\n'
+            '      GURL target_url;\n'
+            '      if (!drop_data.url_infos.empty() &&\n'
+            '          drop_data.url_infos[0].url.is_valid() &&\n'
+            '          drop_data.url_infos[0].url.SchemeIsHTTPOrHTTPS()) {\n'
+            '        target_url = drop_data.url_infos[0].url;\n'
+            '      } else if (drop_data.text.has_value() && !drop_data.text->empty()) {\n'
+            '        std::string text = base::UTF16ToUTF8(*drop_data.text);\n'
+            '        base::TrimWhitespaceASCII(text, base::TRIM_ALL, &text);\n'
+            '        if (!text.empty()) {\n'
+            '          if (text.rfind("http://", 0) == 0 || text.rfind("https://", 0) == 0) {\n'
+            '            GURL cand(text);\n'
+            '            if (cand.is_valid()) {\n'
+            '              target_url = cand;\n'
+            '            }\n'
+            '          }\n'
+            '          if (!target_url.is_valid()) {\n'
+            '            std::string prefix =\n'
+            '                base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n'
+            '                    "super-drag-search");\n'
+            '            if (prefix.empty()) {\n'
+            '              prefix = "https://www.google.com/search?q=";\n'
+            '            }\n'
+            '            target_url = GURL(\n'
+            '                prefix + base::EscapeQueryParamValue(text, /*use_plus=*/true));\n'
+            '          }\n'
+            '        }\n'
+            '      }\n'
+            '      if (target_url.is_valid()) {\n'
+            '        const bool foreground = (ady >= adx) ? (dy < 0) : (dx >= 0);\n'
+            '        const WindowOpenDisposition disp =\n'
+            '            foreground ? WindowOpenDisposition::kNewForegroundTab\n'
+            '                       : WindowOpenDisposition::kNewBackgroundTab;\n'
+            '        web_contents_->OpenURL(\n'
+            '            OpenURLParams(target_url, Referrer(), disp,\n'
+            '                          ui::PAGE_TRANSITION_LINK, false),\n'
+            '            {});\n'
+            '      }\n'
+            '    }\n'
+            '  }\n}',
+            "super-drag impl")
+        write_file(p, t)
+        rep.record(name, "APPLIED")
+    except Exception as e:  # noqa: BLE001
+        rep.record(name, "FAILED", str(e))
+
+
 ALL_PATCHES = [
     patch_portable_key,
     patch_vertical_sidebar,
     patch_sidebar_fullscreen,
+    patch_super_drag,
     patch_fingerprint_helper,
     patch_multirow_bookmarks,
     patch_bookmark_new_tab,

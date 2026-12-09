@@ -204,6 +204,16 @@ public sealed class AppConfig
     /// <summary>启动实例时自动分配本地 CDP 端口，用于同步器/Cookie注入/RPA/脚本注入。</summary>
     public bool enableCdp { get; set; } = true;
 
+    // ---- 百分 / 猫眼风格便携交互开关 ----
+    public bool doubleClickCloseTab { get; set; } = true;
+    public bool wheelSwitchTab { get; set; } = true;
+    public bool keepLastTab { get; set; } = true;
+    public bool narrowTabs { get; set; } = true;
+    /// <summary>书签/书签文件夹打开方式：new_fg（前台新标签）/ new_bg（后台新标签）/ current（当前页）。</summary>
+    public string bookmarkOpenMode { get; set; } = "new_fg";
+    public bool superDrag { get; set; } = true;
+    public string superDragSearch { get; set; } = "https://www.google.com/search?q=";
+
     /// <summary>
     /// 外部链接的安全路由目标实例（--route-url）。
     /// 前台没有 chrome 窗口时（例如从微信点链接），落到这个实例。

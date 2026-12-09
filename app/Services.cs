@@ -393,6 +393,23 @@ public static class Fingerprint
             a.Add($"--remote-debugging-port={CdpPortFor(name, p)}");
         if (p.mouseGestures)
             a.Add("--mouse-gestures");
+        if (!cfg.doubleClickCloseTab)
+            a.Add("--no-dblclick-tab-close");
+        if (!cfg.wheelSwitchTab)
+            a.Add("--no-wheel-switch-tabs");
+        if (!cfg.keepLastTab)
+            a.Add("--no-keep-last-tab");
+        if (!cfg.narrowTabs)
+            a.Add("--no-narrow-tabs");
+        if (string.Equals(cfg.bookmarkOpenMode, "current", StringComparison.OrdinalIgnoreCase))
+            a.Add("--bookmarks-current-tab");
+        else if (string.Equals(cfg.bookmarkOpenMode, "new_bg", StringComparison.OrdinalIgnoreCase))
+            a.Add("--bookmarks-bg-tab");
+        if (!cfg.superDrag)
+            a.Add("--no-super-drag");
+        else if (!string.IsNullOrWhiteSpace(cfg.superDragSearch) &&
+                 !string.Equals(cfg.superDragSearch.Trim(), "https://www.google.com/search?q=", StringComparison.Ordinal))
+            a.Add($"--super-drag-search={cfg.superDragSearch.Trim()}");
 
         // 主控浏览器只用来共享数据，不做任何伪装
         bool isMaster = string.Equals(p.role, "master", StringComparison.OrdinalIgnoreCase);
@@ -519,6 +536,7 @@ public static class Fingerprint
             a.Add($"--bookmark-bar-rows={p.rows}");
 
         _disabledFeatures.Add("DiceHeaderVersion2");
+        _disabledFeatures.Add("NetworkServiceSandbox");
         if (_disabledFeatures.Count > 0)
             a.Add("--disable-features=" + string.Join(",", _disabledFeatures));
         // 28 实例级 DNS（默认关）

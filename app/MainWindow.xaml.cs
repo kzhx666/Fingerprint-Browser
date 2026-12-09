@@ -952,24 +952,45 @@ public partial class MainWindow : Window
                 MinWidth = 110,
                 Margin = new Thickness(0, 0, 10, 0)
             };
-            autoFixBtn.Click += (_, _) =>
+            autoFixBtn.Click += async (_, _) =>
             {
-                var fixes = FingerprintDiagnostic.AutoFix(p);
-                if (fixes.Count == 0)
+                autoFixBtn.IsEnabled = false;
+                Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+                try
                 {
-                    MessageBox.Show("当前仅剩需手动调整的项（例如代理出口节点国家匹配）。", "指纹冲突诊断");
-                    return;
+                    ProxyPrecheck.Result? livePre = null;
+                    if (!string.IsNullOrWhiteSpace(p.node) || !string.IsNullOrWhiteSpace(p.proxy))
+                    {
+                        SetStatus($"正在探测 {sel.Name} 节点真实出口 IP …");
+                        livePre = await Task.Run(() => ProxyPrecheck.ProbeProfileExit(sel.Name, p));
+                        if (!livePre.Ok)
+                        {
+                            MessageBox.Show($"探测真实出口 IP 失败，仅执行基础指纹修复：\n\n{livePre.Error}",
+                                            "真实出口探测提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        }
+                    }
+                    var fixes = FingerprintDiagnostic.AutoFix(p, livePre);
+                    if (fixes.Count == 0)
+                    {
+                        MessageBox.Show("未检出需要自动修复的项（或当前节点未能测通真实出口 IP）。", "指纹冲突诊断");
+                        return;
+                    }
+                    Store.SaveProfile(sel.Name, p);
+                    ProxyPrecheck.SyncExitVerdict(sel.Name, p);
+                    RefreshList();
+                    UpdateInspector();
+                    var nextText = BuildReportText(p, out var nextDiag);
+                    tb.Text = "✓ 已执行自动修复：\n• " + string.Join("\n• ", fixes) + "\n\n" + nextText;
+                    TxtHealthReport.Text = nextText;
+                    title.Text = nextDiag.Passed ? $"✓ 指纹冲突诊断通过 (风险分 {nextDiag.RiskScore})" : $"⚠ 仍有待处理项 (风险分 {nextDiag.RiskScore})";
+                    win.Title = $"指纹冲突诊断 · {sel.Name} (风险分 {nextDiag.RiskScore})";
+                    SetStatus($"已按真实出口 IP 修复 {sel.Name} 的 {fixes.Count} 项冲突");
                 }
-                Store.SaveProfile(sel.Name, p);
-                ProxyPrecheck.SyncExitVerdict(sel.Name, p);
-                RefreshList();
-                UpdateInspector();
-                var nextText = BuildReportText(p, out var nextDiag);
-                tb.Text = "✓ 已执行自动修复：\n• " + string.Join("\n• ", fixes) + "\n\n" + nextText;
-                TxtHealthReport.Text = nextText;
-                title.Text = nextDiag.Passed ? $"✓ 指纹冲突诊断通过 (风险分 {nextDiag.RiskScore})" : $"⚠ 仍有待处理项 (风险分 {nextDiag.RiskScore})";
-                win.Title = $"指纹冲突诊断 · {sel.Name} (风险分 {nextDiag.RiskScore})";
-                SetStatus($"已自动修复 {sel.Name} 的 {fixes.Count} 项指纹冲突");
+                finally
+                {
+                    Mouse.OverrideCursor = null;
+                    autoFixBtn.IsEnabled = true;
+                }
             };
             btnBar.Children.Add(autoFixBtn);
         }
@@ -2298,8 +2319,6 @@ public partial class MainWindow : Window
                 foreach (var lk in pickedLinks)
                     if (!merged.Contains(lk, StringComparer.Ordinal)) merged.Add(lk);
                 prof.node = string.Join("|", merged);
-                var nReg = ProxyPrecheck.InferRegionFromNode(prof.node);
-                if (!string.IsNullOrEmpty(nReg)) SmartFingerprint.ApplyRegionDefaults(prof, nReg);
                 Store.SaveProfile(nm, prof);
                 ProxyPrecheck.SyncExitVerdict(nm, prof);
             }
@@ -2728,7 +2747,7 @@ public partial class MainWindow : Window
         SetStatus("同步已停止");
     }
 
-    // 地域自动联动 (Auto Align)：兼容传统 proxy 与 节点/节点池 (先实测出口IP，不可达时按节点名称识别国家)
+    // 地域自动联动 (Auto Align)：严格通过真实出口 IP 地址探测国家/时区/坐标，不按节点名称猜测
     void MenuAutoAlign_Click(object sender, RoutedEventArgs e)
     {
         var n = NeedSelection();
@@ -2736,85 +2755,44 @@ public partial class MainWindow : Window
         var p = Store.LoadProfile(n);
         if (string.IsNullOrWhiteSpace(p.proxy) && string.IsNullOrWhiteSpace(p.node))
         {
-            MessageBox.Show("当前环境未配置代理或节点，无法自动联动地域。", "地域自动联动");
+            MessageBox.Show("当前环境未配置代理或节点，无法探测真实出口 IP。", "地域自动联动");
             return;
         }
 
-        SetStatus("正在根据当前节点/代理自动匹配国家与时区语言…");
+        SetStatus($"正在通过节点/代理探测 {n} 的真实出口 IP …");
         _ = Task.Run(() =>
         {
-            bool ok = false;
-            string ip = "", country = "", tz = "", lang = "", geo = "", err = "", srcNote = "";
-
-            if (!string.IsNullOrWhiteSpace(p.proxy))
-            {
-                (ok, ip, country, tz, lang, geo, err) = ProxyPrecheck.AutoAlignRegion(p.proxy, p);
-                srcNote = ok ? $"实测出口 IP: {ip}" : "";
-            }
-            else if (!string.IsNullOrWhiteSpace(p.node))
-            {
-                var workdir = Path.Combine(Path.GetTempPath(), "kz_align_" + Environment.ProcessId);
-                Directory.CreateDirectory(workdir);
-                int tempPort = 11250 + (Environment.ProcessId % 50);
-                var spec = p.node;
-                if (spec.Split('|', StringSplitOptions.RemoveEmptyEntries).Any(s => !s.Trim().Contains("://")))
-                {
-                    var (_, rSo, _) = Py.Run(Paths.NodeProxy, "resolve", "--spec", spec);
-                    if (rSo.Contains("://")) spec = rSo.Trim();
-                }
-                var (rc, _, se) = Py.Run(Paths.NodeProxy, "start", "--node", spec,
-                                         "--port", tempPort.ToString(), "--workdir", workdir);
-                try
-                {
-                    if (rc == 0)
-                    {
-                        (ok, ip, country, tz, lang, geo, err) =
-                            ProxyPrecheck.AutoAlignRegion($"socks5://127.0.0.1:{tempPort}", p);
-                        if (ok) srcNote = $"实测节点出口 IP: {ip}";
-                    }
-                    else
-                    {
-                        err = se.Trim();
-                    }
-                }
-                finally
-                {
-                    Py.Run(Paths.NodeProxy, "stop", "--workdir", workdir);
-                    try { Directory.Delete(workdir, true); } catch { }
-                }
-
-                // 若节点暂不可测或无公网返回，退回到节点名称国家识别
-                if (!ok)
-                {
-                    var nodeReg = ProxyPrecheck.InferRegionFromNode(p.node);
-                    if (!string.IsNullOrEmpty(nodeReg))
-                    {
-                        SmartFingerprint.ApplyRegionDefaults(p, nodeReg);
-                        ok = true;
-                        country = p.region;
-                        tz = p.timezone;
-                        lang = p.lang;
-                        geo = p.geo;
-                        srcNote = "按节点名称自动匹配（未实测出网）";
-                    }
-                }
-            }
+            var res = ProxyPrecheck.ProbeProfileExit(n, p);
+            if (res.Ok) ProxyPrecheck.ApplyResultToProfile(p, res);
 
             Dispatcher.Invoke(() =>
             {
-                if (ok)
+                if (res.Ok)
                 {
                     Store.SaveProfile(n, p);
                     ProxyPrecheck.SyncExitVerdict(n, p);
                     RefreshList();
                     UpdateInspector();
-                    TxtHealthReport.Text = $"【地域自动联动成功】\n环境: {n}\n依据: {srcNote}\n国家/地区: {country}\n时区: {tz}\n语言: {lang}\n经纬度: {geo}";
-                    SetStatus($"已按节点联动更新 {n} 为 {country}");
-                    MessageBox.Show(TxtHealthReport.Text, "地域联动");
+                    var geoTxt = string.IsNullOrWhiteSpace(p.geo) ? "-" : p.geo;
+                    TxtHealthReport.Text =
+                        $"【地域自动联动成功（按真实出口 IP）】\n" +
+                        $"环境: {n}\n" +
+                        $"实测出口 IP: {res.Ip}\n" +
+                        $"真实国家/城市: {res.Country} ({res.Region} {res.City})\n" +
+                        $"匹配时区: {p.timezone}\n" +
+                        $"匹配语言: {p.lang}\n" +
+                        $"匹配坐标: {geoTxt}";
+                    SetStatus($"已按真实 IP ({res.Ip} · {res.Country}) 更新 {n}");
+                    MessageBox.Show(TxtHealthReport.Text, "地域联动（按真实 IP）",
+                                    MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 else
                 {
-                    MessageBox.Show("联动失败: " + err, "地域联动");
+                    SetStatus("真实出口 IP 探测失败");
+                    MessageBox.Show(
+                        $"未能获取该节点的真实出口 IP，未做按名字瞎猜的修改：\n\n{res.Error}\n\n" +
+                        "请检查节点是否连通（或多节点池中至少有一个可用节点）。",
+                        "地域联动失败", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             });
         });

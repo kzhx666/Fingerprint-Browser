@@ -94,33 +94,32 @@ public static class FingerprintDiagnostic
             }
         }
 
-        // 3. 节点地区 / 声明地区 与 时区/语言一致性
-        var nodeReg = ProxyPrecheck.InferRegionFromNode(p.node);
+        // 3. 目标地区（实测真实出口 IP）与 时区/语言一致性
         var expReg = ProxyPrecheck.EffectiveTargetRegion(p, precheck);
         var declReg = string.IsNullOrWhiteSpace(p.region) ? "" : ProxyPrecheck.NormalizeRegion(p.region);
         var tz = (p.timezone ?? "").ToLowerInvariant();
 
-        if (!string.IsNullOrEmpty(nodeReg) && !string.IsNullOrEmpty(declReg) &&
-            !string.Equals(nodeReg, declReg, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(expReg) && !string.IsNullOrEmpty(declReg) &&
+            !string.Equals(expReg, declReg, StringComparison.OrdinalIgnoreCase))
         {
-            Add("error", "声明地区与所选节点地区不符",
-                $"当前节点为 {nodeReg}，但实例声明地区仍为 {declReg}",
-                $"可点「一键修复冲突」自动切换为 {nodeReg} 地区配置", 25);
+            Add("error", "声明地区与实测出口 IP 国家不符",
+                $"实测节点真实出口国家为 {expReg}，但实例声明地区仍为 {declReg}",
+                $"可点「一键修复冲突」根据真实出口 IP 自动调整为 {expReg} 地区配置", 25);
         }
 
         if (!string.IsNullOrEmpty(expReg) && !TimezoneMatchesRegion(tz, expReg))
         {
-            Add("error", "时区与目标地区冲突",
-                $"目标/节点地区为 {expReg}，但当前时区为 {(string.IsNullOrWhiteSpace(p.timezone) ? "空" : p.timezone)}",
-                $"可点「一键修复冲突」自动调整为 {expReg} 对应时区、语言与坐标", 25);
+            Add("error", "时区与出口 IP 地区冲突",
+                $"真实出口 IP 地区为 {expReg}，但当前时区为 {(string.IsNullOrWhiteSpace(p.timezone) ? "空" : p.timezone)}",
+                $"可点「一键修复冲突」根据真实出口 IP 自动调整时区、语言与坐标", 25);
         }
 
         // 4. 语言与目标地区一致性
         var lang = (p.lang ?? "").ToLowerInvariant();
         if (!string.IsNullOrEmpty(expReg) && !LangMatchesRegion(lang, expReg))
         {
-            Add("warning", "首选语言与目标地区不匹配",
-                $"目标地区为 {expReg}，当前首选语言为 {(string.IsNullOrWhiteSpace(p.lang) ? "空" : p.lang)}，目标网站可能据此风控",
+            Add("warning", "首选语言与出口 IP 地区不匹配",
+                $"真实出口 IP 地区为 {expReg}，当前首选语言为 {(string.IsNullOrWhiteSpace(p.lang) ? "空" : p.lang)}，目标网站可能据此风控",
                 $"可点「一键修复冲突」自动对齐 {expReg} 常用语言", 15);
         }
 
@@ -155,8 +154,8 @@ public static class FingerprintDiagnostic
         return rep;
     }
 
-    /// <summary>一键自动修复常见高危/告警指纹冲突，返回实际执行的修改说明列表。</summary>
-    public static List<string> AutoFix(Profile p)
+    /// <summary>一键自动修复常见高危/告警指纹冲突（严格基于真实出口 IP 地区，不按名字猜测）。</summary>
+    public static List<string> AutoFix(Profile p, ProxyPrecheck.Result? livePrecheck = null)
     {
         var fixes = new List<string>();
         var plat = (p.platform ?? "windows").ToLowerInvariant();
@@ -211,10 +210,26 @@ public static class FingerprintDiagnostic
             fixes.Add("WebRTC 策略已加固为 strict（防止私网 IP 泄漏）");
         }
 
+        if (livePrecheck is not null && livePrecheck.Ok && !string.IsNullOrWhiteSpace(livePrecheck.Country))
+        {
+            var prevReg = p.region;
+            var prevTz = p.timezone;
+            ProxyPrecheck.ApplyResultToProfile(p, livePrecheck);
+            if (!string.Equals(prevReg, p.region, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(prevTz, p.timezone, StringComparison.OrdinalIgnoreCase))
+            {
+                fixes.Add($"已按节点真实出口 IP ({livePrecheck.Ip} · {livePrecheck.Country}) 修正地区={p.region}、时区={p.timezone}、语言={p.lang}");
+            }
+            return fixes;
+        }
+
         var targetReg = ProxyPrecheck.EffectiveTargetRegion(p);
         var tz = (p.timezone ?? "").ToLowerInvariant();
         var lang = (p.lang ?? "").ToLowerInvariant();
         var declReg = string.IsNullOrWhiteSpace(p.region) ? "" : ProxyPrecheck.NormalizeRegion(p.region);
+
+        ProxyPrecheck.ExitRecord? cachedExit = null;
+        if (!string.IsNullOrEmpty(p.name)) ProxyPrecheck.LoadAll().TryGetValue(p.name, out cachedExit);
 
         if (!string.IsNullOrEmpty(targetReg) &&
             (!string.Equals(declReg, targetReg, StringComparison.OrdinalIgnoreCase) ||
@@ -222,7 +237,12 @@ public static class FingerprintDiagnostic
              !LangMatchesRegion(lang, targetReg)))
         {
             SmartFingerprint.ApplyRegionDefaults(p, targetReg);
-            fixes.Add($"已按节点/出口地区 ({targetReg}) 自动修正地区={p.region}、时区={p.timezone}、语言={p.lang}");
+            if (cachedExit is not null && string.Equals(cachedExit.country, targetReg, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(cachedExit.timezone)) p.timezone = cachedExit.timezone;
+                if (!string.IsNullOrWhiteSpace(cachedExit.geo)) p.geo = cachedExit.geo;
+            }
+            fixes.Add($"已按实测出口地区 ({targetReg}) 自动修正地区={p.region}、时区={p.timezone}、语言={p.lang}");
         }
 
         return fixes;

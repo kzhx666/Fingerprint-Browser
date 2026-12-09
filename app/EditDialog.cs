@@ -10,9 +10,6 @@ public partial class EditDialog : Window
 {
     readonly Dictionary<string, Control> _ctl = new();
     string _iconValue = "";
-    readonly string _origNode = "";
-    readonly string _origRegion = "";
-    readonly string _origTz = "";
     readonly List<NodeEntry> _nodes;
     public Profile Result { get; private set; }
 
@@ -72,9 +69,6 @@ public partial class EditDialog : Window
     {
         Result = p.Clone();
         _iconValue = Result.icon ?? "";
-        _origNode = p.node ?? "";
-        _origRegion = p.region ?? "";
-        _origTz = p.timezone ?? "";
         _nodes = Store.LoadNodes();
 
         Title = isNew ? "新建实例" : $"编辑实例 · {p.name}";
@@ -341,7 +335,7 @@ public partial class EditDialog : Window
                 }
                 nodeBar.Children.Add(MiniBtn("拉取订阅", Subscribe_Click));
                 nodeBar.Children.Add(MiniBtn("从节点库多选", NodePool_Click));
-                nodeBar.Children.Add(MiniBtn("按节点匹配地区", (_, _) => AlignRegionToNode_Click()));
+                nodeBar.Children.Add(MiniBtn("按实测IP匹配地区", AlignRegionByRealIp_Click));
                 nodeBar.Children.Add(MiniBtn("测试节点池", TestNodePool_Click));
                 nodeBar.Children.Add(MiniBtn("清空", (_, _) => Set("node", "")));
                 panel.Children.Add(nodeBar);
@@ -541,52 +535,55 @@ public partial class EditDialog : Window
             }
             r.node = string.Join("|", resolved);
         }
-
-        // 若节点发生变化（或当前时区/地区仍停留在旧地区），自动按新节点国家同步地区/时区/语言/坐标
-        if (!string.IsNullOrEmpty(r.node))
-        {
-            var nodeReg = ProxyPrecheck.InferRegionFromNode(r.node);
-            if (!string.IsNullOrEmpty(nodeReg))
-            {
-                bool nodeChanged = !string.Equals(r.node, _origNode, StringComparison.Ordinal);
-                bool uneditedRegion = string.Equals(r.region, _origRegion, StringComparison.OrdinalIgnoreCase)
-                                   && string.Equals(r.timezone, _origTz, StringComparison.OrdinalIgnoreCase);
-                if (nodeChanged && uneditedRegion)
-                {
-                    SmartFingerprint.ApplyRegionDefaults(r, nodeReg);
-                }
-            }
-        }
         ProxyPrecheck.SyncExitVerdict(r.name, r);
 
         DialogResult = true;
         Close();
     }
 
-    void AlignRegionToNode_Click()
+    async void AlignRegionByRealIp_Click(object sender, RoutedEventArgs e)
     {
-        var raw = Get("node");
-        var firstSeg = raw.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                          .Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0);
-        if (string.IsNullOrEmpty(firstSeg))
-        {
-            MessageBox.Show("请先填写或选择一个节点。", "按节点匹配地区");
-            return;
-        }
-        var reg = ProxyPrecheck.InferRegionFromNode(ResolveSegToLink(firstSeg));
-        if (string.IsNullOrEmpty(reg)) reg = ProxyPrecheck.InferRegionFromText(firstSeg);
-        if (string.IsNullOrEmpty(reg))
-        {
-            MessageBox.Show($"未能从节点「{firstSeg}」名称中识别国家/地区，请点击左下角「地区预设」手动选择，或保存后用「地域自动联动」通过出口 IP 自动识别。", "按节点匹配地区");
-            return;
-        }
         var tmp = Result.Clone();
-        SmartFingerprint.ApplyRegionDefaults(tmp, reg);
-        Set("region", tmp.region);
-        Set("timezone", tmp.timezone);
-        Set("lang", tmp.lang);
-        Set("geo", tmp.geo);
-        MessageBox.Show($"已按节点自动匹配为 {tmp.region}：\n时区：{tmp.timezone}\n语言：{tmp.lang}\n坐标：{tmp.geo}", "按节点匹配地区");
+        tmp.proxy = Get("proxy");
+        var raw = Get("node");
+        var parts = raw.Split(new[] { '|', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                       .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        tmp.node = string.Join("|", parts.Select(seg => IsHttpUrl(seg) ? seg : ResolveSegToLink(seg)));
+        if (string.IsNullOrWhiteSpace(tmp.proxy) && string.IsNullOrWhiteSpace(tmp.node))
+        {
+            MessageBox.Show("请先填写或选择节点 / 代理，再按真实出口 IP 探测地区。", "按实测IP匹配地区");
+            return;
+        }
+        if (sender is Button btn) btn.IsEnabled = false;
+        Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+        try
+        {
+            var res = await Task.Run(() => ProxyPrecheck.ProbeProfileExit(Result.name, tmp));
+            if (!res.Ok)
+            {
+                MessageBox.Show($"无法探测该节点/代理的真实出口 IP：\n\n{res.Error}", "实测 IP 探测失败",
+                                MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            ProxyPrecheck.ApplyResultToProfile(tmp, res);
+            Set("region", tmp.region);
+            Set("timezone", tmp.timezone);
+            Set("lang", tmp.lang);
+            Set("geo", tmp.geo);
+            MessageBox.Show(
+                $"已按节点真实出口 IP 自动匹配：\n\n" +
+                $"出口 IP：{res.Ip}\n" +
+                $"国家/地区：{res.Country} ({res.Region} {res.City})\n" +
+                $"时区：{tmp.timezone}\n" +
+                $"语言：{tmp.lang}\n" +
+                $"坐标：{tmp.geo}",
+                "按实测IP匹配地区", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+            if (sender is Button b2) b2.IsEnabled = true;
+        }
     }
 
     // ---------------------------------------------------------------- 按钮

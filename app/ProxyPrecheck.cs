@@ -25,6 +25,9 @@ public static class ProxyPrecheck
         public string Region = "";
         public string City = "";
         public string Org = "";
+        public string Timezone = "";
+        public double Latitude;
+        public double Longitude;
         public string Error = "";
         public string ProxyUsed = "";
         public string DeclaredRegion = "";
@@ -66,19 +69,38 @@ public static class ProxyPrecheck
                 // P0-5: 不再设置 ServerCertificateCustomValidationCallback，
                 // 使用 .NET 默认严格证书链校验；证书异常会抛异常使预检失败。
             };
-            using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(12));
-            var json = hc.GetStringAsync("https://ipinfo.io/json", cts.Token)
-                         .GetAwaiter().GetResult();
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            r.Ip = Get(root, "ip");
-            r.Country = Get(root, "country");
-            r.Region = Get(root, "region");
-            r.City = Get(root, "city");
-            r.Org = Get(root, "org");
-            r.Ok = !string.IsNullOrEmpty(r.Ip);
-            if (!r.Ok) r.Error = "出口探测返回空 IP";
+            using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            var endpoints = new (string url, Action<JsonElement, Result> parse)[]
+            {
+                ("https://api.ip.sb/geoip", ParseIpSb),
+                ("https://ipwho.is/", ParseIpWhoIs),
+                ("https://ipinfo.io/json", ParseIpInfo),
+                ("http://ip-api.com/json/?fields=status,countryCode,regionName,city,timezone,lat,lon,org,query", ParseIpApi),
+            };
+            var errs = new System.Collections.Generic.List<string>();
+            foreach (var (url, parse) in endpoints)
+            {
+                try
+                {
+                    using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    var json = hc.GetStringAsync(url, cts.Token).GetAwaiter().GetResult();
+                    using var doc = JsonDocument.Parse(json);
+                    parse(doc.RootElement, r);
+                    if (!string.IsNullOrEmpty(r.Ip) && !string.IsNullOrEmpty(r.Country))
+                    {
+                        r.Ok = true;
+                        r.Error = "";
+                        say?.Invoke($"实测出口 IP: {r.Ip} ({r.Country} {r.City} · {r.Timezone})");
+                        return r;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    errs.Add($"{new Uri(url).Host}: {ex.InnerException?.Message ?? ex.Message}");
+                }
+            }
+            r.Ok = false;
+            r.Error = errs.Count > 0 ? string.Join(" | ", errs) : "所有 IP 检测接口均无有效响应";
         }
         catch (Exception e)
         {
@@ -86,6 +108,76 @@ public static class ProxyPrecheck
             r.Error = e.InnerException?.Message ?? e.Message;
         }
         return r;
+    }
+
+    static void ParseIpSb(JsonElement root, Result r)
+    {
+        r.Ip = Get(root, "ip");
+        r.Country = Get(root, "country_code");
+        r.Region = Get(root, "region");
+        r.City = Get(root, "city");
+        r.Org = Get(root, "organization");
+        r.Timezone = Get(root, "timezone");
+        r.Latitude = GetDouble(root, "latitude");
+        r.Longitude = GetDouble(root, "longitude");
+    }
+
+    static void ParseIpWhoIs(JsonElement root, Result r)
+    {
+        if (root.TryGetProperty("success", out var okEl) && okEl.ValueKind == JsonValueKind.False) return;
+        r.Ip = Get(root, "ip");
+        r.Country = Get(root, "country_code");
+        r.Region = Get(root, "region");
+        r.City = Get(root, "city");
+        if (root.TryGetProperty("connection", out var conn)) r.Org = Get(conn, "org");
+        if (root.TryGetProperty("timezone", out var tzEl))
+        {
+            if (tzEl.ValueKind == JsonValueKind.Object) r.Timezone = Get(tzEl, "id");
+            else if (tzEl.ValueKind == JsonValueKind.String) r.Timezone = tzEl.GetString() ?? "";
+        }
+        r.Latitude = GetDouble(root, "latitude");
+        r.Longitude = GetDouble(root, "longitude");
+    }
+
+    static void ParseIpInfo(JsonElement root, Result r)
+    {
+        r.Ip = Get(root, "ip");
+        r.Country = Get(root, "country");
+        r.Region = Get(root, "region");
+        r.City = Get(root, "city");
+        r.Org = Get(root, "org");
+        r.Timezone = Get(root, "timezone");
+        var loc = Get(root, "loc");
+        if (loc.Contains(','))
+        {
+            var sp = loc.Split(',');
+            if (sp.Length == 2)
+            {
+                double.TryParse(sp[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out r.Latitude);
+                double.TryParse(sp[1], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out r.Longitude);
+            }
+        }
+    }
+
+    static void ParseIpApi(JsonElement root, Result r)
+    {
+        if (Get(root, "status") == "fail") return;
+        r.Ip = Get(root, "query");
+        r.Country = Get(root, "countryCode");
+        r.Region = Get(root, "regionName");
+        r.City = Get(root, "city");
+        r.Org = Get(root, "org");
+        r.Timezone = Get(root, "timezone");
+        r.Latitude = GetDouble(root, "lat");
+        r.Longitude = GetDouble(root, "lon");
+    }
+
+    static double GetDouble(JsonElement e, string k)
+    {
+        if (!e.TryGetProperty(k, out var v)) return 0;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)) return d;
+        if (v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d2)) return d2;
+        return 0;
     }
 
     /// <summary>
@@ -98,10 +190,13 @@ public static class ProxyPrecheck
         {
             var path = Path.Combine(Paths.Root, "_exit-status.json");
             var all = LoadAll();
+            var geoStr = (r.Latitude != 0 || r.Longitude != 0)
+                ? string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F4},{1:F4},30", r.Latitude, r.Longitude)
+                : "";
             all[instanceName] = new ExitRecord {
                 ip = "", country = r.Country, region = r.Region,
-                city = r.City, declared = r.DeclaredRegion,
-                verdict = r.RegionVerdict, note = r.RegionNote,
+                city = r.City, timezone = r.Timezone, geo = geoStr,
+                declared = r.DeclaredRegion, verdict = r.RegionVerdict, note = r.RegionNote,
                 at = DateTime.Now.ToString("MM-dd HH:mm")
             };
             var opts = new JsonSerializerOptions { WriteIndented = true };
@@ -116,6 +211,8 @@ public static class ProxyPrecheck
         public string country { get; set; } = "";
         public string region { get; set; } = "";
         public string city { get; set; } = "";
+        public string timezone { get; set; } = "";
+        public string geo { get; set; } = "";
         public string declared { get; set; } = "";
         public string verdict { get; set; } = "";
         public string note { get; set; } = "";
@@ -251,16 +348,13 @@ public static class ProxyPrecheck
     }
 
     /// <summary>
-    /// 确定实例应匹配的目标地区：实测出口 IP > 节点名称国家 > 显式 region > 实例名/时区推断。
-    /// 换节点后不会再被旧实例名字前缀（如「美国xxx」）拉回原地区。
+    /// 确定实例应匹配的目标地区：只认真实出口 IP（本次实测或缓存的真实出口国家）与显式配置，
+    /// 绝不根据节点名字或实例名字胡乱猜测覆盖。
     /// </summary>
     public static string EffectiveTargetRegion(Profile p, Result? livePrecheck = null)
     {
         if (livePrecheck is not null && livePrecheck.Ok && !string.IsNullOrWhiteSpace(livePrecheck.Country))
             return NormalizeRegion(livePrecheck.Country);
-
-        var nodeReg = InferRegionFromNode(p.node);
-        if (!string.IsNullOrEmpty(nodeReg)) return nodeReg;
 
         if (!string.IsNullOrEmpty(p.name) && (!string.IsNullOrEmpty(p.node) || !string.IsNullOrEmpty(p.proxy)))
         {
@@ -271,7 +365,71 @@ public static class ProxyPrecheck
         if (!string.IsNullOrWhiteSpace(p.region))
             return NormalizeRegion(p.region);
 
+        if (!string.IsNullOrWhiteSpace(p.node) || !string.IsNullOrWhiteSpace(p.proxy))
+            return "";
+
         return InferDeclared(p.name, p.timezone, p.region);
+    }
+
+    public static void ApplyResultToProfile(Profile prof, Result pre)
+    {
+        if (pre is null || !pre.Ok || string.IsNullOrWhiteSpace(pre.Country)) return;
+        SmartFingerprint.ApplyRegionDefaults(prof, pre.Country);
+        if (!string.IsNullOrWhiteSpace(pre.Timezone))
+            prof.timezone = pre.Timezone.Trim();
+        if (pre.Latitude != 0 || pre.Longitude != 0)
+            prof.geo = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                                     "{0:F4},{1:F4},30", pre.Latitude, pre.Longitude);
+    }
+
+    /// <summary>探测实例真实节点/代理的出口 IP、国家、时区与坐标（支持 node 池与传统 proxy）。</summary>
+    public static Result ProbeProfileExit(string instanceName, Profile p, Action<string>? say = null)
+    {
+        if (!string.IsNullOrWhiteSpace(p.proxy))
+        {
+            var r = Check("--proxy-server=" + p.proxy.Trim(), say);
+            if (r.Ok && !string.IsNullOrEmpty(instanceName))
+            {
+                CompareRegion(r, instanceName, p.timezone, p.region);
+                Save(instanceName, r);
+            }
+            return r;
+        }
+        if (string.IsNullOrWhiteSpace(p.node))
+        {
+            return new Result { Ok = false, Error = "未配置节点或代理" };
+        }
+
+        var spec = p.node.Trim();
+        if (spec.Split('|', StringSplitOptions.RemoveEmptyEntries).Any(s => !s.Trim().Contains("://")))
+        {
+            var (_, rSo, _) = Py.Run(Paths.NodeProxy, "resolve", "--spec", spec);
+            if (rSo.Contains("://")) spec = rSo.Trim();
+        }
+
+        var workdir = Path.Combine(Path.GetTempPath(), "kz_probe_" + Environment.ProcessId + "_" + Environment.TickCount64);
+        Directory.CreateDirectory(workdir);
+        int tempPort = 11260 + (Environment.ProcessId % 60);
+        say?.Invoke("正在连接节点并探测真实出口 IP …");
+        var (rc, so, se) = Py.Run(Paths.NodeProxy, "start", "--node", spec,
+                                  "--port", tempPort.ToString(), "--workdir", workdir);
+        try
+        {
+            if (rc != 0)
+                return new Result { Ok = false, Error = $"节点启动失败：{(so + " " + se).Trim()}" };
+            var r = Check($"--proxy-server=socks5://127.0.0.1:{tempPort}", say);
+            if (r.Ok && !string.IsNullOrEmpty(instanceName))
+            {
+                CompareRegion(r, instanceName, p.timezone, p.region);
+                Save(instanceName, r);
+            }
+            return r;
+        }
+        finally
+        {
+            Py.Run(Paths.NodeProxy, "stop", "--workdir", workdir);
+            try { Directory.Delete(workdir, true); } catch { }
+        }
     }
 
     /// <summary>配置地区变更后，同步更新 _exit-status.json 缓存中的声明地区与匹配标记（例如 KR ⚠ -> KR ✓）。</summary>
@@ -325,12 +483,9 @@ public static class ProxyPrecheck
 
     /// <summary>把 ipinfo 的 Country 与声明地区比对，写回 Result。</summary>
     public static void CompareRegion(Result r, string name, string timezone,
-                                     string explicitRegion, string nodeSpec = "")
+                                     string explicitRegion)
     {
-        var nodeReg = InferRegionFromNode(nodeSpec);
-        r.DeclaredRegion = !string.IsNullOrEmpty(nodeReg)
-            ? nodeReg
-            : InferDeclared(name, timezone, explicitRegion);
+        r.DeclaredRegion = InferDeclared(name, timezone, explicitRegion);
         if (r.DeclaredRegion.Length == 0 || r.Country.Length == 0)
         {
             r.RegionVerdict = "unknown";
@@ -473,7 +628,7 @@ public static class ProxyPrecheck
         if (!pre.Ok)
             return (false, "", "", "", "", "", "代理探测失败: " + pre.Error);
 
-        SmartFingerprint.ApplyRegionDefaults(profile, pre.Country);
+        ApplyResultToProfile(profile, pre);
         return (true, pre.Ip, pre.Country, profile.timezone, profile.lang, profile.geo, "");
     }
 

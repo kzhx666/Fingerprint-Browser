@@ -55,6 +55,7 @@ public static class BackupDialog
             Background = Res("B_Bg"), FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
             Foreground = Res("B_Text"), ShowInTaskbar = false
         };
+        win.SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(win);
 
         var root = new Grid { Margin = new Thickness(16) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

@@ -54,6 +54,7 @@ public static class DeleteDialog
             WindowStyle = WindowStyle.ToolWindow,
             ShowInTaskbar = false
         };
+        win.SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(win);
 
         var root = new StackPanel { Margin = new Thickness(22) };
 

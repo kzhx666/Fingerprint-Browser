@@ -105,9 +105,59 @@ public sealed class InstanceRow : INotifyPropertyChanged
     public bool IsMaster { get; set; }
     public Visibility MasterBadge => IsMaster ? Visibility.Visible : Visibility.Collapsed;
 
+    // 现代 UI 展示辅助属性
+    public string HardwareSummary { get; set; } = "";
+    public string AccountBadge { get; set; } = "";
+    public Visibility HasTags => string.IsNullOrWhiteSpace(Tags) ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility HasAccounts => string.IsNullOrWhiteSpace(AccountBadge) ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility StartBtnVisibility => Running ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility StopBtnVisibility => Running ? Visibility.Visible : Visibility.Collapsed;
+    public int RiskScore { get; set; }
+    public string RiskLabel => RiskScore == 0 ? "安全" : RiskScore < 25 ? $"留意 ({RiskScore})" : $"冲突 ({RiskScore})";
+    public bool HasRiskWarning => RiskScore > 0 && RiskScore < 25;
+    public bool HasRiskError => RiskScore >= 25;
+    public int CdpPort { get; set; }
+    public string OsShort => (Platform ?? "windows").ToLowerInvariant() switch
+    {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        _ => "Windows"
+    };
+
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Raise([CallerMemberName] string? p = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(p));
+}
+
+/// <summary>全局账号与 2FA 中心表格行。</summary>
+public sealed class AccountOverviewRow
+{
+    public string InstanceName { get; set; } = "";
+    public string AccountId { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string Username { get; set; } = "";
+    public string PasswordMemoRaw { get; set; } = "";
+    public string TwoFactorSecretRaw { get; set; } = "";
+    public string TotpCode { get; set; } = "—";
+    public string TotpRemaining { get; set; } = "";
+    public string Status { get; set; } = "正常";
+    public string LoginUrl { get; set; } = "";
+    public bool HasTotp => !string.IsNullOrWhiteSpace(TwoFactorSecretRaw);
+    public string PasswordMask => string.IsNullOrEmpty(PasswordMemoRaw) ? "—"
+        : SecurityVault.IsProtected(PasswordMemoRaw) ? "•••••••• (已加密)" : "••••••••";
+}
+
+/// <summary>健康巡检表格行。</summary>
+public sealed class HealthOverviewRow
+{
+    public string Name { get; set; } = "";
+    public int Score { get; set; }
+    public string ScoreText => $"{Score} / 100";
+    public string Grade => Score >= 90 ? "优秀" : Score >= 75 ? "良好" : Score >= 55 ? "需注意" : "高危";
+    public string Summary { get; set; } = "";
+    public bool IsHealthy => Score >= 85;
+    public bool IsWarn => Score >= 60 && Score < 85;
+    public bool IsDanger => Score < 60;
 }
 
 public sealed class NodeEntry

@@ -22,15 +22,24 @@ public partial class MainWindow : Window
 
     PinWatcher? _pinWatcher;
     System.Threading.CancellationTokenSource? _aumidCts;
+    System.Windows.Threading.DispatcherTimer? _totpTimer;
+    bool _inspectorOpen = true;
+    bool _loadingSettings;
+    string _inspTotpSecret = "";
+    readonly ObservableCollection<AccountOverviewRow> _accountRows = new();
+    readonly ObservableCollection<HealthOverviewRow> _healthRows = new();
 
     public MainWindow()
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(this);
         _cfg = Store.LoadConfig();
         Theme.Apply(_cfg.theme);
-        BtnTheme.Content = Theme.IsLight ? "☾" : "☀";
+        TxtThemeIcon.Text = Theme.IsLight ? "☾" : "☀";
         RootLabel.Text = Paths.Root;
         Grid.ItemsSource = _rows;
+        GridAccounts.ItemsSource = _accountRows;
+        GridHealth.ItemsSource = _healthRows;
         Grid.AllowDrop = true;
         // 拖拽过程中强制显示四向箭头，别用系统默认的拖放光标
         Grid.GiveFeedback += (_, e) =>
@@ -46,8 +55,12 @@ public partial class MainWindow : Window
         Grid.DragLeave += (_, _) => DropLine.Visibility = Visibility.Collapsed;
         Loaded += (_, _) =>
         {
+            RefreshKernelInfo();
+            RefreshVaultIndicator();
             RefreshList();
-            // 诊断用：--edit-first 启动后直接打开第一个实例的编辑框
+            if (_rows.Count > 0 && Grid.SelectedIndex < 0)
+                Grid.SelectedIndex = 0;
+
             // 监听任务栏固定目录：右键固定出来的空参数快捷方式自动修掉
             _pinWatcher = new PinWatcher(_cfg.chromeExe, Dispatcher, SetStatus);
 
@@ -63,6 +76,11 @@ public partial class MainWindow : Window
             // 智能默认浏览器：前台是哪个实例，点链接就落哪个实例
             Task.Run(() => SmartDefault.Run(token), token);
 
+            // 每秒刷新一次 2FA 实时动态验证码（详情抽屉 & 账号中心）
+            _totpTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _totpTimer.Tick += (_, _) => TickLiveTotp();
+            _totpTimer.Start();
+
             if (Environment.GetCommandLineArgs().Contains("--edit-first") && _rows.Count > 0)
             {
                 Grid.SelectedIndex = 0;
@@ -71,26 +89,75 @@ public partial class MainWindow : Window
         };
     }
 
+    void RefreshKernelInfo()
+    {
+        try
+        {
+            string chromeVer = "未找到内核";
+            string major = "—";
+            if (File.Exists(_cfg.chromeExe))
+            {
+                var vi = FileVersionInfo.GetVersionInfo(_cfg.chromeExe);
+                chromeVer = string.IsNullOrWhiteSpace(vi.ProductVersion) ? (vi.FileVersion ?? "未知") : vi.ProductVersion;
+                major = chromeVer.Split('.')[0];
+            }
+            string cppVer = "未检测到 Chrome++";
+            var appDir = Path.GetDirectoryName(_cfg.chromeExe) ?? "";
+            var vdll = Path.Combine(appDir, "version.dll");
+            if (File.Exists(vdll))
+            {
+                var cvi = FileVersionInfo.GetVersionInfo(vdll);
+                var cv = string.IsNullOrWhiteSpace(cvi.ProductVersion) ? (cvi.FileVersion ?? "") : cvi.ProductVersion;
+                cppVer = string.IsNullOrWhiteSpace(cv) ? "Chrome++ 已就绪" : $"Chrome++ {cv}";
+            }
+            NavKernelPill.Text = major == "—" ? "未配置内核" : $"Chromium {major}";
+            KpiKernel.Text = chromeVer;
+            KpiKernelSub.Text = cppVer;
+        }
+        catch { }
+    }
+
+    void RefreshVaultIndicator()
+    {
+        bool unlocked = !SecurityVault.IsLocked;
+        VaultDot.Fill = (Brush)Application.Current.Resources[unlocked ? "B_Green" : "B_Amber"];
+        TxtSidebarVault.Text = unlocked
+            ? "保险箱：已解锁"
+            : (SecurityVault.IsInitialized ? "保险箱：已锁定" : "保险箱：未初始化");
+    }
+
     // ---------------------------------------------------------------- 列表
 
     void RefreshList()
     {
+        var prevName = Selected?.Name;
         var running = ProcessQuery.ChromeDataDirs();
         var nodes = Store.LoadNodes();
         var nodeByLink = new Dictionary<string, string>();
         foreach (var n in nodes)
             if (!string.IsNullOrEmpty(n.link)) nodeByLink[n.link] = n.label;
 
+        var allNames = Store.ListInstances();
+        int totalAccounts = 0;
+        int totalRunning = 0;
+        int totalRisky = 0;
+
         var items = new List<InstanceRow>();
         // 没有列排序时用「自定义顺序」，点列头才临时按列排
         var source = string.IsNullOrEmpty(_sortCol)
             ? Store.ListInstancesOrdered(_cfg)
-            : Store.ListInstances();
+            : allNames;
         foreach (var name in source)
         {
             var p = Store.LoadProfile(name);
             var dataDir = Paths.DataDir(name).TrimEnd('\\');
             var isRunning = running.ContainsKey(dataDir);
+            if (isRunning) totalRunning++;
+            var accCount = p.accounts?.Count ?? 0;
+            totalAccounts += accCount;
+            var diag = FingerprintDiagnostic.Diagnose(p);
+            if (diag.RiskScore > 0) totalRisky++;
+
             if (!string.IsNullOrEmpty(_filter))
             {
                 if (_filter == "运行中")
@@ -99,12 +166,19 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    var hay = $"{name} {p.tags} {p.platform} {p.timezone} {p.region} {p.seed}".ToLowerInvariant();
+                    var hay = $"{name} {p.tags} {p.platform} {p.timezone} {p.region} {p.seed} {p.fp_webgl}".ToLowerInvariant();
                     if (!hay.Contains(_filter)) continue;
                 }
             }
 
             var isMaster = string.Equals(p.role, "master", StringComparison.OrdinalIgnoreCase);
+            var coresTxt = string.IsNullOrWhiteSpace(p.fp_cores) ? "自动核" : $"{p.fp_cores}C";
+            var memTxt = string.IsNullOrWhiteSpace(p.fp_memory) ? "自动内存" : $"{p.fp_memory}G";
+            var gpuTxt = string.IsNullOrWhiteSpace(p.fp_webgl) ? "自动 GPU" : p.fp_webgl;
+            var accBadge = accCount > 0
+                ? (p.accounts!.Any(a => !string.IsNullOrWhiteSpace(a.TwoFactorSecret)) ? $"{accCount} 账号 · 2FA" : $"{accCount} 账号")
+                : "";
+
             items.Add(new InstanceRow
             {
                 Name = name,
@@ -118,7 +192,11 @@ public partial class MainWindow : Window
                 Status = isRunning ? $"运行中 ({running[dataDir]})" : "未运行",
                 ExitStatus = ProxyPrecheck.Display(name),
                 Dir = Paths.InstanceDir(name),
-                Running = isRunning
+                Running = isRunning,
+                HardwareSummary = $"{coresTxt} · {memTxt} · {gpuTxt}",
+                AccountBadge = accBadge,
+                RiskScore = diag.RiskScore,
+                CdpPort = Fingerprint.CdpPortFor(name, p)
             });
         }
 
@@ -148,11 +226,26 @@ public partial class MainWindow : Window
         _rows.Clear();
         foreach (var r in items) _rows.Add(r);
 
+        if (!string.IsNullOrEmpty(prevName))
+        {
+            var match = _rows.FirstOrDefault(x => string.Equals(x.Name, prevName, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) Grid.SelectedItem = match;
+        }
+
+        // 更新 KPI 概览与侧栏徽章
+        KpiTotal.Text = allNames.Count.ToString();
+        KpiRunning.Text = totalRunning.ToString();
+        KpiRiskCount.Text = totalRisky.ToString();
+        KpiRiskCount.Foreground = (Brush)Application.Current.Resources[totalRisky == 0 ? "B_Green" : "B_Amber"];
+        NavProfileCount.Text = allNames.Count.ToString();
+        NavAccountCount.Text = totalAccounts.ToString();
+
         EmptyState.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var runCount = _rows.Count(x => x.Running);
-        var suffix = string.IsNullOrEmpty(_filter) ? "" : $"（已过滤，共 {Store.ListInstances().Count} 个）";
+        var suffix = string.IsNullOrEmpty(_filter) ? "" : $"（已过滤，共 {allNames.Count} 个）";
         CountText.Text = $"显示 {_rows.Count} 个{suffix} · 运行中 {runCount} 个";
         UpdateButtons();
+        UpdateInspector();
     }
 
     static long Num(string s) => long.TryParse(s, out var v) ? v : 0;
@@ -342,13 +435,25 @@ public partial class MainWindow : Window
 
     void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        SearchHint.Visibility = string.IsNullOrEmpty(SearchBox.Text)
-            ? Visibility.Visible : Visibility.Collapsed;
+        bool empty = string.IsNullOrEmpty(SearchBox.Text);
+        SearchHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        BtnClearSearch.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         _filter = SearchBox.Text.Trim().ToLowerInvariant();
+        SyncFilterChipHighlight();
         RefreshList();
     }
 
-    void Grid_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateButtons();
+    void BtnClearSearch_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Text = "";
+        SearchBox.Focus();
+    }
+
+    void Grid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateButtons();
+        UpdateInspector();
+    }
 
     void Grid_Sorting(object sender, DataGridSortingEventArgs e)
     {
@@ -372,20 +477,32 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _totpTimer?.Stop();
         _pinWatcher?.Dispose();
         _aumidCts?.Cancel();
         _aumidCts?.Dispose();
         base.OnClosed(e);
     }
 
-    void BtnRefresh_Click(object sender, RoutedEventArgs e) { RefreshList(); SetStatus("已刷新"); }
+    void BtnRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshKernelInfo();
+        RefreshVaultIndicator();
+        RefreshList();
+        if (ViewAccounts.Visibility == Visibility.Visible) RefreshAccountsGrid();
+        else if (ViewProxies.Visibility == Visibility.Visible) { RefreshProxyPool(); RefreshNodeLibrary(); }
+        else if (ViewExtensions.Visibility == Visibility.Visible) RefreshExtensions();
+        SetStatus("已刷新全部数据");
+    }
 
     void BtnTheme_Click(object sender, RoutedEventArgs e)
     {
         var next = Theme.Toggle();
-        BtnTheme.Content = next == "light" ? "☾" : "☀";
+        TxtThemeIcon.Text = next == "light" ? "☾" : "☀";
         _cfg.theme = next;
         Store.SaveConfig(_cfg);
+        RefreshVaultIndicator();
+        UpdateInspector();
         SetStatus(next == "light" ? "已切换到浅色主题" : "已切换到深色主题");
     }
 
@@ -780,6 +897,7 @@ public partial class MainWindow : Window
             FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
             Foreground = (Brush)Application.Current.Resources["B_Text"]
         };
+        win.SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(win);
         var root = new Grid { Margin = new Thickness(18) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -860,6 +978,8 @@ public partial class MainWindow : Window
 
         win.Content = root;
         win.ShowDialog();
+        RefreshList();
+        if (ViewAccounts.Visibility == Visibility.Visible) RefreshAccountsGrid();
     }
 
     // ---------------------------------------------------------------- 任务栏显示
@@ -1385,38 +1505,55 @@ public partial class MainWindow : Window
 
     void SetActiveNav(Button activeBtn, Grid activeView)
     {
-        NavProfiles.Style = (Style)FindResource("BtnGhost");
-        NavProxies.Style = (Style)FindResource("BtnGhost");
-        NavSync.Style = (Style)FindResource("BtnGhost");
-        NavHealth.Style = (Style)FindResource("BtnGhost");
-        NavExtensions.Style = (Style)FindResource("BtnGhost");
-        NavAutomation.Style = (Style)FindResource("BtnGhost");
-        activeBtn.Style = (Style)FindResource("BtnPrimary");
+        var navStyle = (Style)FindResource("NavBtn");
+        NavProfiles.Style = navStyle;
+        NavAccounts.Style = navStyle;
+        NavProxies.Style = navStyle;
+        NavSync.Style = navStyle;
+        NavHealth.Style = navStyle;
+        NavExtensions.Style = navStyle;
+        NavAutomation.Style = navStyle;
+        NavSettings.Style = navStyle;
+        activeBtn.Style = (Style)FindResource("NavBtnActive");
 
         ViewProfiles.Visibility = Visibility.Collapsed;
+        ViewAccounts.Visibility = Visibility.Collapsed;
         ViewProxies.Visibility = Visibility.Collapsed;
         ViewSync.Visibility = Visibility.Collapsed;
         ViewHealth.Visibility = Visibility.Collapsed;
         ViewExtensions.Visibility = Visibility.Collapsed;
         ViewAutomation.Visibility = Visibility.Collapsed;
+        ViewSettings.Visibility = Visibility.Collapsed;
         activeView.Visibility = Visibility.Visible;
     }
 
     void NavProfiles_Click(object sender, RoutedEventArgs e) => SetActiveNav(NavProfiles, ViewProfiles);
 
+    void NavAccounts_Click(object sender, RoutedEventArgs e)
+    {
+        SetActiveNav(NavAccounts, ViewAccounts);
+        RefreshAccountsGrid();
+    }
+
     void NavProxies_Click(object sender, RoutedEventArgs e)
     {
         SetActiveNav(NavProxies, ViewProxies);
         RefreshProxyPool();
+        RefreshNodeLibrary();
     }
 
     void NavSync_Click(object sender, RoutedEventArgs e)
     {
         SetActiveNav(NavSync, ViewSync);
         RefreshSyncViews();
+        UpdateSyncStatusPill();
     }
 
-    void NavHealth_Click(object sender, RoutedEventArgs e) => SetActiveNav(NavHealth, ViewHealth);
+    void NavHealth_Click(object sender, RoutedEventArgs e)
+    {
+        SetActiveNav(NavHealth, ViewHealth);
+        if (_healthRows.Count == 0) RunHealthScanAll(showToast: false);
+    }
 
     void NavExtensions_Click(object sender, RoutedEventArgs e)
     {
@@ -1439,6 +1576,340 @@ public partial class MainWindow : Window
         TxtSnippet.Text = FrameworkConnector.GetConnectionInfo(n, cPort).PlaywrightPython;
     }
 
+    void NavSettings_Click(object sender, RoutedEventArgs e)
+    {
+        SetActiveNav(NavSettings, ViewSettings);
+        LoadSettingsView();
+    }
+
+    // ---- KPI 卡片点击 ----
+    void KpiKernel_Click(object sender, MouseButtonEventArgs e) => MenuKernelCheck_Click(this, new RoutedEventArgs());
+
+    void KpiRisk_Click(object sender, MouseButtonEventArgs e)
+    {
+        SetActiveNav(NavHealth, ViewHealth);
+        RunHealthScanAll(showToast: true);
+    }
+
+    // ---- 行内快捷操作 ----
+    InstanceRow? SelectRowByTag(object sender)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not string name) return null;
+        var row = _rows.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (row is not null) Grid.SelectedItem = row;
+        return row;
+    }
+
+    void RowStart_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectRowByTag(sender) is { Running: false } row)
+            StartInstance(row);
+    }
+
+    void RowStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectRowByTag(sender) is { Running: true })
+            BtnStop_Click(this, new RoutedEventArgs());
+    }
+
+    void RowEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectRowByTag(sender) is not null)
+            BtnEdit_Click(this, new RoutedEventArgs());
+    }
+
+    void RowMore_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectRowByTag(sender) is null) return;
+        if (sender is Button btn)
+        {
+            ProfileActionMenu.PlacementTarget = btn;
+            ProfileActionMenu.IsOpen = true;
+        }
+    }
+
+    // ---- 右侧实时详情抽屉 ----
+    void BtnToggleInspector_Click(object sender, RoutedEventArgs e)
+    {
+        _inspectorOpen = !_inspectorOpen;
+        InspectorCol.Width = _inspectorOpen ? new GridLength(304) : new GridLength(0);
+        InspectorPanel.Visibility = _inspectorOpen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void UpdateInspector()
+    {
+        var sel = Selected;
+        if (sel is null)
+        {
+            InspectorEmpty.Visibility = Visibility.Visible;
+            InspectorContent.Visibility = Visibility.Collapsed;
+            _inspTotpSecret = "";
+            return;
+        }
+
+        InspectorEmpty.Visibility = Visibility.Collapsed;
+        InspectorContent.Visibility = Visibility.Visible;
+
+        var p = Store.LoadProfile(sel.Name);
+        var diag = FingerprintDiagnostic.Diagnose(p);
+
+        InspName.Text = sel.Name;
+        InspPlatform.Text = sel.OsShort;
+        InspSeed.Text = $"Seed: {(string.IsNullOrWhiteSpace(p.seed) ? "未设置" : p.seed)}";
+        InspCdp.Text = $"CDP: {Fingerprint.CdpPortFor(sel.Name, p)}";
+
+        if (diag.RiskScore == 0)
+        {
+            InspRiskTitle.Text = "指纹逻辑相容";
+            InspRiskSub.Text = "风险分 0 / 100 · 未检出冲突";
+            InspRiskCard.BorderBrush = (Brush)Application.Current.Resources["B_Green"];
+        }
+        else if (diag.RiskScore < 25)
+        {
+            InspRiskTitle.Text = "存在轻微提示";
+            InspRiskSub.Text = $"风险分 {diag.RiskScore} / 100 · 建议查看";
+            InspRiskCard.BorderBrush = (Brush)Application.Current.Resources["B_Amber"];
+        }
+        else
+        {
+            InspRiskTitle.Text = "检测到高危指纹冲突";
+            InspRiskSub.Text = $"风险分 {diag.RiskScore} / 100 · 建议立即修复";
+            InspRiskCard.BorderBrush = (Brush)Application.Current.Resources["B_Red"];
+        }
+
+        // 实时 2FA 预览（优先展示该环境首个带 TOTP 密钥的账号）
+        var totpAcc = p.accounts?.FirstOrDefault(a => !string.IsNullOrWhiteSpace(a.TwoFactorSecret));
+        if (totpAcc is not null)
+        {
+            _inspTotpSecret = totpAcc.TwoFactorSecret;
+            InspTotpLabel.Text = $"2FA · {totpAcc.Platform} ({totpAcc.Username})";
+            InspTotpCard.Visibility = Visibility.Visible;
+            RenderInspectorTotp();
+        }
+        else
+        {
+            _inspTotpSecret = "";
+            InspTotpCard.Visibility = Visibility.Collapsed;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"平台 / 架构 : {sel.OsShort} ({(string.IsNullOrWhiteSpace(p.platform) ? "windows" : p.platform)})");
+        sb.AppendLine($"处理器 / 内存: {(string.IsNullOrWhiteSpace(p.fp_cores) ? "自动" : p.fp_cores + " 核")} / {(string.IsNullOrWhiteSpace(p.fp_memory) ? "自动" : p.fp_memory + " GB")}");
+        sb.AppendLine($"屏幕 / DPR  : {(string.IsNullOrWhiteSpace(p.fp_screen) ? "自动" : p.fp_screen)} ({(string.IsNullOrWhiteSpace(p.fp_dpr) ? "自动" : p.fp_dpr + "x")})");
+        sb.AppendLine($"WebGL GPU   : {(string.IsNullOrWhiteSpace(p.fp_webgl) ? "自动匹配" : p.fp_webgl)}");
+        sb.AppendLine($"时区 / 语言 : {(string.IsNullOrWhiteSpace(p.timezone) ? "自动" : p.timezone)} | {(string.IsNullOrWhiteSpace(p.lang) ? "自动" : p.lang)}");
+        sb.AppendLine($"WebRTC 策略 : {Fingerprint.WebRtcPolicy(p)}");
+        sb.AppendLine($"代理 / 出口 : {sel.ProxyDisplay}");
+        sb.AppendLine($"断线熔断    : {(p.killSwitch ? "开启 (严禁直连)" : "关闭")} | 国内分流: {(p.cnBypass && !p.killSwitch ? "开启" : "关闭")}");
+        sb.AppendLine($"鼠标手势    : {(p.mouseGestures ? "开启" : "关闭")} | 侧边栏: {(p.sidebar == "off" ? "隐藏" : "显示")}");
+        sb.Append($"绑定账号/扩展: {p.accounts?.Count ?? 0} 个账号 · {p.extensionIds?.Count ?? 0} 个扩展");
+        InspDetails.Text = sb.ToString();
+    }
+
+    void RenderInspectorTotp()
+    {
+        if (string.IsNullOrWhiteSpace(_inspTotpSecret)) return;
+        var (ok, code, rem, err) = TotpHelper.Generate(_inspTotpSecret);
+        if (ok)
+        {
+            InspTotpCode.Text = code.Length == 6 ? $"{code[..3]} {code[3..]}" : code;
+            InspTotpTimer.Text = $"剩余 {rem}s 自动刷新";
+        }
+        else
+        {
+            InspTotpCode.Text = "已锁定";
+            InspTotpTimer.Text = err;
+        }
+    }
+
+    void TickLiveTotp()
+    {
+        if (ViewProfiles.Visibility == Visibility.Visible && InspTotpCard.Visibility == Visibility.Visible)
+            RenderInspectorTotp();
+
+        if (ViewAccounts.Visibility == Visibility.Visible && _accountRows.Any(x => x.HasTotp))
+        {
+            foreach (var r in _accountRows)
+            {
+                if (!r.HasTotp) continue;
+                var (ok, code, rem, err) = TotpHelper.Generate(r.TwoFactorSecretRaw);
+                r.TotpCode = ok ? (code.Length == 6 ? $"{code[..3]} {code[3..]}" : code) : err;
+                r.TotpRemaining = ok ? $"{rem}s" : "";
+            }
+            GridAccounts.Items.Refresh();
+        }
+    }
+
+    void BtnInspCopyTotp_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_inspTotpSecret)) return;
+        var (ok, code, rem, err) = TotpHelper.Generate(_inspTotpSecret);
+        if (!ok) { MessageBox.Show("无法生成 2FA 验证码：" + err, "2FA", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        Clipboard.SetText(code);
+        SetStatus($"已复制 2FA 验证码：{code}（剩余 {rem}s）");
+    }
+
+    // ---- TAB 1: 全局账号与 2FA 中心 ----
+    void RefreshAccountsGrid()
+    {
+        _accountRows.Clear();
+        int totpCount = 0;
+        foreach (var name in Store.ListInstancesOrdered(_cfg))
+        {
+            var p = Store.LoadProfile(name);
+            if (p.accounts is null) continue;
+            foreach (var a in p.accounts)
+            {
+                string codeTxt = "—", remTxt = "";
+                if (!string.IsNullOrWhiteSpace(a.TwoFactorSecret))
+                {
+                    totpCount++;
+                    var (ok, code, rem, err) = TotpHelper.Generate(a.TwoFactorSecret);
+                    codeTxt = ok ? (code.Length == 6 ? $"{code[..3]} {code[3..]}" : code) : err;
+                    remTxt = ok ? $"{rem}s" : "";
+                }
+                _accountRows.Add(new AccountOverviewRow
+                {
+                    InstanceName = name,
+                    AccountId = a.Id,
+                    Platform = a.Platform,
+                    Username = a.Username,
+                    PasswordMemoRaw = a.PasswordMemo,
+                    TwoFactorSecretRaw = a.TwoFactorSecret,
+                    TotpCode = codeTxt,
+                    TotpRemaining = remTxt,
+                    Status = string.IsNullOrWhiteSpace(a.Status) ? "正常" : a.Status,
+                    LoginUrl = a.LoginUrl
+                });
+            }
+        }
+        NavAccountCount.Text = _accountRows.Count.ToString();
+        TxtAccountsSummary.Text = $"共聚合 {_accountRows.Count} 条平台账号（其中 {totpCount} 条已绑定实时 2FA 动态验证）";
+    }
+
+    void BtnAccountsManage_Click(object sender, RoutedEventArgs e)
+    {
+        if (GridAccounts.SelectedItem is AccountOverviewRow row)
+        {
+            var match = _rows.FirstOrDefault(x => string.Equals(x.Name, row.InstanceName, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) Grid.SelectedItem = match;
+        }
+        if (Selected is null && _rows.Count > 0) Grid.SelectedIndex = 0;
+        MenuAccounts2FA_Click(this, new RoutedEventArgs());
+        RefreshAccountsGrid();
+    }
+
+    void BtnAccountsRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshAccountsGrid();
+        SetStatus("已刷新全局账号与 2FA 列表");
+    }
+
+    void BtnAccCopyTotp_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not AccountOverviewRow r) return;
+        if (!r.HasTotp) { SetStatus("该账号未绑定 2FA 密钥"); return; }
+        var (ok, code, rem, err) = TotpHelper.Generate(r.TwoFactorSecretRaw);
+        if (!ok) { MessageBox.Show("无法生成 2FA 验证码：" + err, "2FA", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        Clipboard.SetText(code);
+        SetStatus($"已复制 [{r.InstanceName}] {r.Username} 的 2FA 码：{code}（剩余 {rem}s）");
+    }
+
+    void BtnAccCopyPwd_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not AccountOverviewRow r) return;
+        if (string.IsNullOrEmpty(r.PasswordMemoRaw)) { SetStatus("该账号未保存密码备忘"); return; }
+        var plain = SecurityVault.Decrypt(r.PasswordMemoRaw);
+        if (plain.StartsWith("[")) { MessageBox.Show("保险箱未解锁，请先解锁主密码后再复制。", "本地保险箱", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        Clipboard.SetText(plain);
+        SetStatus($"已复制 [{r.InstanceName}] {r.Username} 的密码到剪贴板");
+    }
+
+    // ---- TAB 2: 代理池 / 节点库子视图 ----
+    void BtnSubProxyPool_Click(object sender, RoutedEventArgs e)
+    {
+        BtnSubProxyPool.Style = (Style)FindResource("ChipBtnActive");
+        BtnSubNodeLib.Style = (Style)FindResource("ChipBtn");
+        ProxyPoolCard.Visibility = Visibility.Visible;
+        ProxyPoolActions.Visibility = Visibility.Visible;
+        NodeLibCard.Visibility = Visibility.Collapsed;
+        NodeLibActions.Visibility = Visibility.Collapsed;
+        RefreshProxyPool();
+    }
+
+    void BtnSubNodeLib_Click(object sender, RoutedEventArgs e)
+    {
+        BtnSubProxyPool.Style = (Style)FindResource("ChipBtn");
+        BtnSubNodeLib.Style = (Style)FindResource("ChipBtnActive");
+        ProxyPoolCard.Visibility = Visibility.Collapsed;
+        ProxyPoolActions.Visibility = Visibility.Collapsed;
+        NodeLibCard.Visibility = Visibility.Visible;
+        NodeLibActions.Visibility = Visibility.Visible;
+        RefreshNodeLibrary();
+    }
+
+    void RefreshNodeLibrary()
+    {
+        GridNodes.ItemsSource = Store.LoadNodes();
+    }
+
+    void BtnImportNodes_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = InputDialog.AskMultiline(this, "批量导入代理节点链接",
+            "每行一条节点链接（支持 vless:// / vmess:// / trojan:// / ss:// / hy2:// / hysteria2:// / tuic://）：");
+        if (string.IsNullOrWhiteSpace(raw)) return;
+
+        var existing = Store.LoadNodes();
+        var seen = new HashSet<string>(existing.Select(x => x.link ?? ""), StringComparer.Ordinal);
+        int added = 0, dup = 0;
+        var now = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+
+        foreach (var lineRaw in raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var link = lineRaw.Trim();
+            if (!link.Contains("://")) continue;
+            if (seen.Contains(link)) { dup++; continue; }
+            var scheme = link[..link.IndexOf("://", StringComparison.Ordinal)].ToLowerInvariant();
+            string label = scheme.ToUpperInvariant() + " 节点";
+            var hashIdx = link.IndexOf('#');
+            if (hashIdx >= 0 && hashIdx + 1 < link.Length)
+            {
+                try { label = Uri.UnescapeDataString(link[(hashIdx + 1)..]).Trim(); }
+                catch { label = link[(hashIdx + 1)..].Trim(); }
+            }
+            existing.Add(new NodeEntry
+            {
+                name = label,
+                label = label,
+                link = link,
+                type = scheme,
+                source = "manual",
+                added = now
+            });
+            seen.Add(link);
+            added++;
+        }
+
+        Store.SaveNodes(existing);
+        RefreshNodeLibrary();
+        SetStatus($"节点导入完成：新增 {added} 个，跳过重复 {dup} 个");
+        MessageBox.Show($"节点导入完成！\n\n成功新增：{added} 个\n重复跳过：{dup} 个\n当前节点库总数：{existing.Count} 个", "节点库");
+    }
+
+    void BtnDeleteNode_Click(object sender, RoutedEventArgs e)
+    {
+        if (GridNodes.SelectedItem is not NodeEntry sel)
+        {
+            MessageBox.Show("请先在节点列表中选中一条记录。", "节点库");
+            return;
+        }
+        var nodes = Store.LoadNodes();
+        nodes.RemoveAll(x => string.Equals(x.link, sel.link, StringComparison.Ordinal));
+        Store.SaveNodes(nodes);
+        RefreshNodeLibrary();
+        SetStatus($"已删除节点：{sel.label}");
+    }
+
     void RefreshProxyPool()
     {
         GridProxies.ItemsSource = ProxyManager.LoadPool();
@@ -1457,13 +1928,178 @@ public partial class MainWindow : Window
         var checks = new List<CheckBox>();
         foreach (var n in names)
         {
-            var cb = new CheckBox { Content = n, IsChecked = true };
+            var cb = new CheckBox { Content = n, IsChecked = true, Margin = new Thickness(0, 4, 0, 4) };
             var inst = n;
             cb.Checked += (_, _) => ActionSynchronizer.ToggleExcludeSlave(inst, false);
             cb.Unchecked += (_, _) => ActionSynchronizer.ToggleExcludeSlave(inst, true);
             checks.Add(cb);
         }
         ListSyncSlaves.ItemsSource = checks;
+    }
+
+    void UpdateSyncStatusPill()
+    {
+        if (!ActionSynchronizer.IsRunning)
+        {
+            TxtSyncState.Text = "未启动";
+            TxtSyncState.Foreground = (Brush)Application.Current.Resources["B_TextDim"];
+            SyncStatusPill.Background = (Brush)Application.Current.Resources["B_Surface"];
+        }
+        else if (ActionSynchronizer.IsPaused)
+        {
+            TxtSyncState.Text = "已暂停";
+            TxtSyncState.Foreground = (Brush)Application.Current.Resources["B_Amber"];
+            SyncStatusPill.Background = (Brush)Application.Current.Resources["B_AmberSoft"];
+        }
+        else
+        {
+            TxtSyncState.Text = "同步运行中";
+            TxtSyncState.Foreground = (Brush)Application.Current.Resources["B_Green"];
+            SyncStatusPill.Background = (Brush)Application.Current.Resources["B_GreenSoft"];
+        }
+    }
+
+    void BtnSyncSelectAll_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var it in ListSyncSlaves.Items)
+            if (it is CheckBox cb) cb.IsChecked = true;
+    }
+
+    void BtnSyncSelectNone_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var it in ListSyncSlaves.Items)
+            if (it is CheckBox cb) cb.IsChecked = false;
+    }
+
+    // ---- TAB 4: 健康巡检与一键修复 ----
+    void RunHealthScanAll(bool showToast)
+    {
+        var rep = HealthScore.Evaluate(_cfg);
+        TxtHealthKernelBanner.Text = $"内核状态：{rep.KernelNote}  ·  平均健康分：{rep.Average:F0} / 100（共 {rep.Items.Count} 个环境）";
+        _healthRows.Clear();
+        var sb = new StringBuilder();
+        sb.AppendLine($"【全量指纹健康巡检报告 · {DateTime.Now:HH:mm:ss}】");
+        sb.AppendLine($"内核：{rep.KernelNote}");
+        sb.AppendLine($"平均分：{rep.Average:F1} / 100（共 {rep.Items.Count} 个环境）");
+        sb.AppendLine("--------------------------------------------------");
+        foreach (var it in rep.Items.OrderBy(x => x.Score))
+        {
+            _healthRows.Add(new HealthOverviewRow { Name = it.Name, Score = it.Score, Summary = it.Summary });
+            sb.AppendLine($"{it.Score,3} 分 | {it.Name,-18} | {it.Summary}");
+        }
+        TxtHealthReport.Text = sb.ToString();
+        if (showToast) SetStatus($"健康巡检完成：平均 {rep.Average:F0} 分");
+    }
+
+    void BtnHealthScanAll_Click(object sender, RoutedEventArgs e) => RunHealthScanAll(showToast: true);
+
+    void BtnHealthFixAll_Click(object sender, RoutedEventArgs e)
+    {
+        int fixedProfiles = 0, fixedItems = 0;
+        var logs = new StringBuilder();
+        foreach (var name in Store.ListInstances())
+        {
+            var p = Store.LoadProfile(name);
+            var fixes = FingerprintDiagnostic.AutoFix(p);
+            if (fixes.Count > 0)
+            {
+                Store.SaveProfile(name, p);
+                fixedProfiles++;
+                fixedItems += fixes.Count;
+                logs.AppendLine($"✓ {name}：{string.Join("；", fixes)}");
+            }
+        }
+        RefreshList();
+        RunHealthScanAll(showToast: false);
+        if (fixedProfiles > 0)
+        {
+            TxtHealthReport.Text = $"【一键修复完成：共修复 {fixedProfiles} 个环境的 {fixedItems} 项冲突】\n\n" + logs + "\n" + TxtHealthReport.Text;
+            SetStatus($"已自动修复 {fixedProfiles} 个环境的 {fixedItems} 项指纹冲突");
+        }
+        else
+        {
+            SetStatus("全部环境指纹逻辑均无自动可修复冲突");
+            MessageBox.Show("所有环境均未发现需要自动修复的指纹冲突。", "健康与自检");
+        }
+    }
+
+    // ---- TAB 7: 系统与安全设置 ----
+    void LoadSettingsView()
+    {
+        _loadingSettings = true;
+        try
+        {
+            TxtSetChromeExe.Text = _cfg.chromeExe;
+            ChkSetPrecheck.IsChecked = _cfg.proxyPrecheck;
+            ChkSetRegionCheck.IsChecked = _cfg.regionCheck;
+            ChkSetRegionBlock.IsChecked = _cfg.regionCheckBlock;
+            ChkSetKillSwitch.IsChecked = _cfg.globalKillSwitch;
+            ChkSetNativeAuth.IsChecked = _cfg.nativeProxyAuth;
+            ChkSetEnableCdp.IsChecked = _cfg.enableCdp;
+            ChkSetSmartDefault.IsChecked = SmartDefault.Enabled;
+
+            CmbSetUaProfile.ItemsSource = ProductFeatures.UaProfiles.Keys.ToList();
+            CmbSetUaProfile.SelectedItem = ProductFeatures.UaProfiles.ContainsKey(_cfg.uaProfile ?? "default")
+                ? _cfg.uaProfile : "default";
+
+            RefreshKernelInfo();
+            TxtSetKernelInfo.Text = $"当前内核：{KpiKernel.Text}  |  增强组件：{KpiKernelSub.Text}  |  工作区：{Paths.Root}";
+        }
+        finally
+        {
+            _loadingSettings = false;
+        }
+    }
+
+    void SettingsToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings) return;
+        _cfg.proxyPrecheck = ChkSetPrecheck.IsChecked == true;
+        _cfg.regionCheck = ChkSetRegionCheck.IsChecked == true;
+        _cfg.regionCheckBlock = ChkSetRegionBlock.IsChecked == true;
+        _cfg.globalKillSwitch = ChkSetKillSwitch.IsChecked == true;
+        _cfg.nativeProxyAuth = ChkSetNativeAuth.IsChecked == true;
+        _cfg.enableCdp = ChkSetEnableCdp.IsChecked == true;
+        SmartDefault.Enabled = ChkSetSmartDefault.IsChecked == true;
+
+        MenuProxyPrecheck.IsChecked = _cfg.proxyPrecheck;
+        MenuRegionCheck.IsChecked = _cfg.regionCheck;
+        MenuRegionBlock.IsChecked = _cfg.regionCheckBlock;
+        MenuSmartDefault.IsChecked = SmartDefault.Enabled;
+
+        Store.SaveConfig(_cfg);
+        SetStatus("系统与安全策略已保存");
+    }
+
+    void BtnBrowseKernel_Click(object sender, RoutedEventArgs e)
+    {
+        var ofd = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择定制内核 chrome.exe",
+            Filter = "Chromium 内核 (chrome.exe)|chrome.exe|可执行文件 (*.exe)|*.exe"
+        };
+        if (ofd.ShowDialog(this) != true) return;
+        _cfg.chromeExe = ofd.FileName;
+        Store.SaveConfig(_cfg);
+        LoadSettingsView();
+        SetStatus("已更新定制内核路径：" + ofd.FileName);
+    }
+
+    void CmbSetUaProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSettings) return;
+        if (CmbSetUaProfile.SelectedItem is string prof)
+        {
+            _cfg.uaProfile = prof;
+            Store.SaveConfig(_cfg);
+            SetStatus($"全局 UA 画像已切换为：{prof}");
+        }
+    }
+
+    void BtnOpenRootDir_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("explorer.exe", Paths.Root) { UseShellExecute = true }); }
+        catch { }
     }
 
     // 智能指纹生成 (Smart Fingerprint Generator)
@@ -1520,16 +2156,33 @@ public partial class MainWindow : Window
     {
         if (sender is not Button btn) return;
         var text = (btn.Content?.ToString() ?? "").Trim();
-        if (text.Contains("全部")) SearchBox.Text = "";
-        else if (text.Contains("运行中")) SearchBox.Text = "运行中";
-        else if (text.Contains("美区")) SearchBox.Text = "US";
-        else if (text.Contains("日区")) SearchBox.Text = "JP";
+        if (text == "全部") SearchBox.Text = "";
+        else if (text == "运行中") SearchBox.Text = "运行中";
+        else if (text == "Windows") SearchBox.Text = "windows";
+        else if (text == "macOS") SearchBox.Text = "macos";
+        else if (text == "Linux") SearchBox.Text = "linux";
+        else if (text == "美区") SearchBox.Text = "us";
+        else if (text == "日区") SearchBox.Text = "jp";
+    }
+
+    void SyncFilterChipHighlight()
+    {
+        var normal = (Style)FindResource("ChipBtn");
+        var active = (Style)FindResource("ChipBtnActive");
+        BtnFilterAll.Style = string.IsNullOrEmpty(_filter) ? active : normal;
+        BtnFilterRunning.Style = _filter == "运行中" ? active : normal;
+        BtnFilterWin.Style = _filter == "windows" ? active : normal;
+        BtnFilterMac.Style = _filter == "macos" ? active : normal;
+        BtnFilterLinux.Style = _filter == "linux" ? active : normal;
+        BtnFilterUS.Style = _filter == "us" ? active : normal;
+        BtnFilterJP.Style = _filter == "jp" ? active : normal;
     }
 
     // 代理导入
     void BtnImportProxies_Click(object sender, RoutedEventArgs e)
     {
-        var raw = InputDialog.Ask(this, "批量导入代理", "粘贴代理行 (格式: host:port:user:pass 或 socks5://...)", "");
+        var raw = InputDialog.AskMultiline(this, "批量导入代理",
+            "每行一条代理（支持 host:port:user:pass 或 http:// / socks5://user:pass@host:port）：");
         if (string.IsNullOrWhiteSpace(raw)) return;
         var (nImp, nDup, errs) = ProxyManager.ImportText(raw);
         RefreshProxyPool();
@@ -1580,6 +2233,7 @@ public partial class MainWindow : Window
             var (ok, msg) = await ActionSynchronizer.StartSyncAsync(master, masterPort, slaves);
             Dispatcher.Invoke(() => {
                 SetStatus(msg);
+                UpdateSyncStatusPill();
                 MessageBox.Show(msg, "操作同步器");
             });
         });
@@ -1588,12 +2242,14 @@ public partial class MainWindow : Window
     void BtnSyncPause_Click(object sender, RoutedEventArgs e)
     {
         ActionSynchronizer.IsPaused = !ActionSynchronizer.IsPaused;
+        UpdateSyncStatusPill();
         SetStatus(ActionSynchronizer.IsPaused ? "同步已暂停" : "同步已恢复");
     }
 
     void BtnSyncStop_Click(object sender, RoutedEventArgs e)
     {
         ActionSynchronizer.StopSync();
+        UpdateSyncStatusPill();
         SetStatus("同步已停止");
     }
 
@@ -1703,6 +2359,7 @@ public partial class MainWindow : Window
             FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
             Foreground = (Brush)Application.Current.Resources["B_Text"]
         };
+        win.SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(win);
         var root = new Grid { Margin = new Thickness(16) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -1834,6 +2491,8 @@ public partial class MainWindow : Window
         root.Children.Add(bar);
         win.Content = root;
         win.ShowDialog();
+        RefreshList();
+        if (ViewAccounts.Visibility == Visibility.Visible) RefreshAccountsGrid();
     }
 
     // ---- 细粒度存储清理 (缓存 / IndexedDB / ServiceWorker，保留登录态) ----
@@ -1874,6 +2533,7 @@ public partial class MainWindow : Window
             FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
             Foreground = (Brush)Application.Current.Resources["B_Text"]
         };
+        win.SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(win);
 
         var root = new Grid { Margin = new Thickness(16) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -1968,6 +2628,8 @@ public partial class MainWindow : Window
 
         win.Content = root;
         win.ShowDialog();
+        RefreshList();
+        if (ViewAccounts.Visibility == Visibility.Visible) RefreshAccountsGrid();
     }
 
     // ---- 隐蔽脚本注入 (Userscripts) ----
@@ -2067,6 +2729,7 @@ public partial class MainWindow : Window
             FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
             Foreground = (Brush)Application.Current.Resources["B_Text"]
         };
+        win.SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(win);
         var sp = new StackPanel { Margin = new Thickness(20) };
 
         if (!SecurityVault.IsLocked)
@@ -2111,6 +2774,9 @@ public partial class MainWindow : Window
             sp.Children.Add(bar);
             win.Content = sp;
             win.ShowDialog();
+            RefreshVaultIndicator();
+            UpdateInspector();
+            if (ViewAccounts.Visibility == Visibility.Visible) RefreshAccountsGrid();
             return;
         }
 
@@ -2173,6 +2839,9 @@ public partial class MainWindow : Window
         win.Content = sp;
         win.Loaded += (_, _) => pwdBox.Focus();
         win.ShowDialog();
+        RefreshVaultIndicator();
+        UpdateInspector();
+        if (ViewAccounts.Visibility == Visibility.Visible) RefreshAccountsGrid();
     }
 
 

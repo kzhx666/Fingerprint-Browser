@@ -24,6 +24,7 @@ public static class IconPickerDialog
             Foreground = (Brush)Application.Current.Resources["B_Text"],
             ShowInTaskbar = false
         };
+        win.SourceInitialized += (_, _) => Theme.ApplyWindowTitleBar(win);
 
         var root = new Grid { Margin = new Thickness(16) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

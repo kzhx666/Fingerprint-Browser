@@ -264,6 +264,9 @@ public static class Store
 
     public static List<NodeEntry> LoadNodes()
         => Json.Read<List<NodeEntry>>(Paths.NodesFile) ?? new List<NodeEntry>();
+
+    public static void SaveNodes(List<NodeEntry> nodes)
+        => Json.Write(Paths.NodesFile, nodes);
 }
 
 public static class Py

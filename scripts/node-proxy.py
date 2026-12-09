@@ -1019,12 +1019,135 @@ def parse_subscription(body):
     return [link for link, _ in parse_subscription_entries(body)]
 
 
-def _http_get(url, timeout, use_proxy):
+def _tcp_listening(host, port, timeout=0.25):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _normalize_proxy_url(raw):
+    s = (raw or "").strip()
+    if not s:
+        return None
+    # Windows IE ProxyServer 可能形如 "http=127.0.0.1:7897;https=127.0.0.1:7897;socks=127.0.0.1:7898"
+    if "=" in s and "://" not in s:
+        parts = {}
+        for seg in s.split(";"):
+            if "=" in seg:
+                k, v = seg.split("=", 1)
+                parts[k.strip().lower()] = v.strip()
+        if parts.get("https"):
+            s = "http://" + parts["https"] if "://" not in parts["https"] else parts["https"]
+        elif parts.get("http"):
+            s = "http://" + parts["http"] if "://" not in parts["http"] else parts["http"]
+        elif parts.get("socks"):
+            s = "socks5://" + parts["socks"] if "://" not in parts["socks"] else parts["socks"]
+        else:
+            return None
+    if "://" not in s:
+        s = "http://" + s
+    try:
+        u = urllib.parse.urlparse(s)
+        host = u.hostname
+        port = u.port
+        if not host or not port or not _tcp_listening(host, port):
+            return None
+        return s
+    except Exception:
+        return None
+
+
+def _discover_local_proxies():
+    """按优先级探测当前机器可用的本地/系统代理（绕开直连超时问题）。"""
+    found = []
+    seen = set()
+
+    def add(tag, raw_url):
+        norm = _normalize_proxy_url(raw_url)
+        if norm and norm not in seen:
+            seen.add(norm)
+            found.append((tag, norm))
+
+    # 1. urllib 系统代理（环境变量 / 已启用的系统代理）
+    try:
+        proxies = urllib.request.getproxies() or {}
+        for k in ("https", "http", "all"):
+            if proxies.get(k):
+                add("系统代理(%s)" % k, proxies[k])
+    except Exception:
+        pass
+
+    # 2. Windows 注册表 ProxyServer（即便 ProxyEnable=0 时 Clash 等工具仍可能把端口留在这里且在监听）
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            ) as key:
+                srv, _ = winreg.QueryValueEx(key, "ProxyServer")
+                if isinstance(srv, str):
+                    add("系统配置代理", srv)
+        except Exception:
+            pass
+
+    # 3. 常见本地代理软件监听端口（Clash Verge/Mihomo 7897/7890, v2rayN 10809/10808, sing-box/hiddify 等）
+    for port, scheme, name in (
+        (7897, "http", "Clash Verge"),
+        (7890, "http", "Clash"),
+        (7898, "socks5", "Clash SOCKS"),
+        (7891, "socks5", "Clash SOCKS"),
+        (10809, "http", "v2rayN HTTP"),
+        (10808, "socks5", "v2rayN SOCKS"),
+        (2081, "http", "本地HTTP代理"),
+        (2080, "socks5", "本地SOCKS代理"),
+        (1080, "socks5", "本地SOCKS代理"),
+    ):
+        url = "%s://127.0.0.1:%d" % (scheme, port)
+        if url not in seen and _tcp_listening("127.0.0.1", port):
+            seen.add(url)
+            found.append(("%s(127.0.0.1:%d)" % (name, port), url))
+
+    # 4. 本管理器自己已启动实例的代理池端口
+    try:
+        for entry in os.listdir(ROOT):
+            pp = os.path.join(ROOT, entry, "proxy-pool.json")
+            if not os.path.isfile(pp):
+                continue
+            try:
+                with open(pp, encoding="utf-8-sig") as f:
+                    info = json.load(f)
+                p = int(info.get("port") or 0)
+                if p > 0:
+                    url = "socks5://127.0.0.1:%d" % p
+                    if url not in seen and _tcp_listening("127.0.0.1", p):
+                        seen.add(url)
+                        found.append(("运行中实例(%s)" % entry, url))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    return found
+
+
+def _http_get(url, timeout, proxy_url=None, connect_timeout=8):
     ua = "clash-verge/v2.0.0" if "clash" in url.lower() else "KZProfileManager/1.0 (v2rayN compatible)"
     curl_exe = shutil.which("curl.exe") or shutil.which("curl")
     if curl_exe:
-        cmd = [curl_exe, "-fsSL", "--compressed", "--max-time", str(int(timeout)), "-A", ua]
-        if not use_proxy:
+        cmd = [
+            curl_exe, "-fsSL", "--compressed",
+            "--connect-timeout", str(int(connect_timeout)),
+            "--max-time", str(int(timeout)),
+            "-A", ua,
+        ]
+        if proxy_url:
+            # SOCKS5 必须用 socks5h:// 走远端 DNS，避免本地 DNS 污染导致 curl (97) 握手失败
+            eff = "socks5h://" + proxy_url[9:] if proxy_url.lower().startswith("socks5://") else proxy_url
+            cmd += ["--proxy", eff]
+        else:
             cmd += ["--noproxy", "*"]
         cmd.append(url)
         res = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW)
@@ -1038,8 +1161,9 @@ def _http_get(url, timeout, use_proxy):
             "User-Agent": ua,
             "Accept-Encoding": "gzip, deflate",
         })
-    if use_proxy:
-        opener = urllib.request.build_opener()
+    if proxy_url and not proxy_url.lower().startswith("socks"):
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
     else:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(req, timeout=timeout) as resp:
@@ -1054,27 +1178,123 @@ def _http_get(url, timeout, use_proxy):
         return raw
 
 
-def fetch_subscription_entries(url, timeout=60):
-    """拉订阅并解析。返回 ([(link, name), ...], 原始字节数)。"""
+def _fetch_via_library_nodes(url, timeout=30):
+    """兜底通道：当直连与外部代理都不可用时，借用现有节点库中已测速可用的最快节点拉取订阅。"""
+    items = load_node_lib()
+    if not items:
+        return None, "现有节点库为空"
+    alive = [it for it in items if isinstance(it, dict) and (it.get("delayMs") or 0) > 0 and it.get("link")]
+    alive.sort(key=lambda it: it.get("delayMs") or 999999)
+    pool_src = alive[:8] if alive else [it for it in items if isinstance(it, dict) and it.get("link")][:5]
+    if not pool_src:
+        return None, "现有节点库无有效链接"
+    try:
+        kind, exe = ensure_core(quiet=True)
+    except Exception as e:  # noqa: BLE001
+        return None, "无可用代理内核: %s" % e
+    if kind != "sing-box":
+        return None, "当前内核不是 sing-box"
+
+    wd = tempfile.mkdtemp(prefix="kz_sub_")
+    try:
+        valid_obs = []
+        for idx, it in enumerate(pool_src):
+            lk = it.get("link") or ""
+            if "type=xhttp" in lk.lower() or "xhttp" in (it.get("type") or "").lower():
+                continue
+            try:
+                ob = dict(build_outbound(lk))
+                ob["tag"] = "sub-%d" % idx
+                probe = os.path.join(wd, "probe.json")
+                with open(probe, "w", encoding="utf-8") as f:
+                    json.dump({"log": {"level": "error"}, "outbounds": [ob]}, f)
+                ok, _ = _singbox_check_cfg(exe, probe)
+                if ok:
+                    valid_obs.append(ob)
+            except Exception:
+                continue
+        if not valid_obs:
+            return None, "库内候选节点校验均失败"
+
+        port = _free_port()
+        tags = [ob["tag"] for ob in valid_obs]
+        cfg = {
+            "log": {"level": "error"},
+            "inbounds": [{"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": port}],
+            "outbounds": valid_obs + [
+                {
+                    "type": "urltest",
+                    "tag": "proxy",
+                    "outbounds": tags,
+                    "url": "https://www.gstatic.com/generate_204",
+                    "interval": "30s",
+                },
+                {"type": "direct", "tag": "direct"},
+            ],
+            "route": {"final": "proxy"},
+        }
+        cfg_path = os.path.join(wd, "sub.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        proc = subprocess.Popen([exe, "run", "-c", cfg_path],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=NO_WINDOW)
+        try:
+            for _ in range(25):
+                if proc.poll() is not None:
+                    return None, "临时代理进程提前退出"
+                if _tcp_listening("127.0.0.1", port, timeout=0.2):
+                    break
+                time.sleep(0.15)
+            body = _http_get(url, max(int(timeout), 30), "socks5://127.0.0.1:%d" % port, connect_timeout=10)
+            text = body.decode("utf-8", "replace")
+            entries = parse_subscription_entries(text)
+            if not entries:
+                return None, "响应内容未解析出支持的节点"
+            return (entries, len(body)), None
+        except Exception as e:  # noqa: BLE001
+            return None, str(e)
+        finally:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    finally:
+        shutil.rmtree(wd, ignore_errors=True)
+
+
+def fetch_subscription_entries(url, timeout=45):
+    """拉订阅并解析（直连快速失败后自动探测 Clash/v2ray/运行中实例与节点库缓存节点）。返回 ([(link, name), ...], 原始字节数)。"""
     if not url.lower().startswith(("http://", "https://")):
         raise RuntimeError("订阅地址必须是 http(s)://")
     errors = []
-    body = None
-    modes = [False]
-    if urllib.request.getproxies():
-        modes.append(True)
-    for use_proxy in modes:
+    # 直连上限 10s，快速跳过被屏蔽/限流链路，避免白等
+    attempts = [("直连", None, min(int(timeout), 10), 6)]
+    for tag, purl in _discover_local_proxies():
+        # 本地端口探测放宽到 10s 握手、35s 传输
+        attempts.append((tag, purl, max(int(timeout), 35), 10))
+    for tag, purl, to_sec, conn_sec in attempts:
         try:
-            body = _http_get(url, timeout, use_proxy)
-            break
+            body = _http_get(url, to_sec, purl, connect_timeout=conn_sec)
+            text = body.decode("utf-8", "replace")
+            entries = parse_subscription_entries(text)
+            if not entries:
+                errors.append("%s: 响应内容未解析出支持的节点" % tag)
+                continue
+            return entries, len(body)
         except Exception as e:  # noqa: BLE001
-            tag = "走系统代理" if use_proxy else "直连"
             errors.append("%s: %s" % (tag, e))
-    if body is None:
-        raise RuntimeError("拉取失败\n" + "\n".join(errors))
-    text = body.decode("utf-8", "replace")
-    entries = parse_subscription_entries(text)
-    return entries, len(body)
+
+    res, fb_err = _fetch_via_library_nodes(url, timeout=timeout)
+    if res is not None:
+        return res
+    if fb_err:
+        errors.append("节点库缓存节点兜底: %s" % fb_err)
+    raise RuntimeError("拉取失败\n" + "\n".join(errors))
 
 
 def fetch_subscription(url, timeout=60):
@@ -1133,6 +1353,39 @@ def node_label(link, name=""):
     except Exception:
         base = link.split("://", 1)[0] + " (无法解析)"
     return (nm + " · " + base) if nm else base
+
+
+def node_replace_all(entries, source=""):
+    """全量刷新节点库（解析结果非空才原子替换 nodes.json，不保留旧节点）。返回新节点总数。"""
+    if not entries:
+        raise RuntimeError("订阅解析结果为空，保留原节点库未改动")
+    items = []
+    by_link = {}
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    for link, raw_name in entries:
+        if not link:
+            continue
+        nm = (raw_name or "").strip() or extract_node_name(link)
+        if link in by_link:
+            ex = by_link[link]
+            if nm and not (ex.get("name") or "").strip():
+                ex["name"] = nm
+                ex["label"] = node_label(link, nm)
+            continue
+        entry = {
+            "name": nm,
+            "link": link,
+            "label": node_label(link, nm),
+            "type": link.split("://", 1)[0],
+            "source": source,
+            "added": now,
+        }
+        items.append(entry)
+        by_link[link] = entry
+    if not items:
+        raise RuntimeError("订阅中没有有效节点，保留原节点库未改动")
+    save_node_lib(items)
+    return len(items)
 
 
 def node_add_many(entries, source=""):
@@ -1765,12 +2018,12 @@ def main():
                     return 1
                 try:
                     entries, size = fetch_subscription_entries(a.url)
+                    total = node_replace_all(entries, a.url)
                 except Exception as e:  # noqa: BLE001
                     print("ERROR: 拉取失败：%s" % e, file=sys.stderr)
                     return 1
-                added, updated, total = node_add_many(entries, a.url)
-                print("订阅 %d 个节点，新增 %d 个，补全名称 %d 个（库内共 %d 个）"
-                      % (len(entries), added, updated, total))
+                print("已全量刷新节点库：本次拉取并入库 %d 个节点（已清空旧节点，均保留完整名称）"
+                      % total)
                 return 0
             if a.action == "pool":
                 idxs = [x.strip() for x in (a.indexes or "").split(",") if x.strip()]
@@ -1823,10 +2076,8 @@ def main():
             for i, (n, nm) in enumerate(entries, 1):
                 kind = n.split("://", 1)[0]
                 print("  %2d. %-10s %s" % (i, kind, nm or n))
-            added, updated, total = node_add_many(entries, a.url)
-            if added or updated:
-                print("已入库 %d 个新节点，补全名称 %d 个（节点库共 %d 个）"
-                      % (added, updated, total))
+            total = node_replace_all(entries, a.url)
+            print("已全量刷新节点库：共 %d 个节点（已清空旧节点）" % total)
             if a.write:
                 pj = os.path.join(a.write, "profile.json")
                 prof = {}

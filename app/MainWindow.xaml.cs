@@ -1906,14 +1906,14 @@ public partial class MainWindow : Window
 
     async void BtnImportSub_Click(object sender, RoutedEventArgs e)
     {
-        var url = InputDialog.Ask(this, "从订阅链接导入节点",
-            "粘贴订阅地址（支持 v2rayN Base64 与 Clash YAML，如 ?token=...&flag=clash）：", "");
+        var url = InputDialog.Ask(this, "从订阅链接全量刷新",
+            "粘贴订阅地址（支持 v2rayN Base64 与 Clash YAML，如 ?token=...&flag=clash；\n每次拉取成功后会全量替换节点库，不保留旧节点）：", "");
         if (string.IsNullOrWhiteSpace(url)) return;
         url = url.Trim();
 
         if (sender is Button btn) btn.IsEnabled = false;
         Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
-        SetStatus("正在拉取订阅并解析完整节点名称 …");
+        SetStatus("正在拉取订阅（自动探测直连/本地代理）并全量刷新节点库 …");
         try
         {
             var (rc, so, se) = await Task.Run(() =>
@@ -1923,12 +1923,12 @@ public partial class MainWindow : Window
             if (rc == 0)
             {
                 SetStatus(so.Trim());
-                MessageBox.Show(so.Trim(), "订阅导入成功", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(so.Trim(), "订阅全量刷新成功", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else
             {
                 SetStatus("订阅拉取失败");
-                MessageBox.Show($"拉取失败：\n\n{so}\n{se}", "订阅导入", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"拉取失败：\n\n{so}\n{se}", "订阅刷新", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         finally

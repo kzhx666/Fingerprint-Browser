@@ -85,22 +85,24 @@ Windows 平台上的 **Chromium 多开 + 指纹隔离** 方案，由两部分组
 - **一键生成指纹** —— 自动组合出彼此相容的软硬件方案（CPU / GPU / 内存 / 分辨率 / DPR）
 - **一致性矩阵** —— 锁定 `UA ↔ UA-CH ↔ 平台 ↔ 渲染管线 ↔ 屏幕 ↔ 字体 ↔ 硬件`，避免"Mac 报 Intel 核显"这类矛盾
 - **真机画像库** —— 内置 Windows 11/10、macOS（Apple Silicon / Intel）、Linux 桌面采集样本
-- **冲突诊断** —— 检测语言与出口国家不符、时区与网络延迟矛盾等，给出风险扣分
-- **可视化回归** —— 内置真实浏览器探针，跨 3 个随机 seed 回归 16 项单机指标 + 5 项跨实例独立性
+- **冲突诊断与一键修复** —— 检测 OS↔GPU 冲突、W3C 8GB 内存上限、触控/DNT 异常、WebRTC 泄漏、语言与出口国家不符，支持弹窗内「一键修复冲突」
+- **可视化回归** —— 内置真实浏览器探针，覆盖 Windows 3-Seed + macOS (Apple Silicon `arm`) + Linux (Mesa) + DedicatedWorker 33 项全量回归
 
 ### 网络与代理
 
 - **代理管理** —— 池化管理、分组、批量导入（`host:port:user:pass`）、并发测速、自动分配
 - **地域联动** —— 配置代理后一键提取出口 IP，自动匹配时区、经纬度、推荐语言
 - **断线熔断** —— 代理异常时内核级阻断全部流量（DNS / WebRTC / IPv6 / QUIC），禁止回退直连
-- **节点库** —— 订阅链接批量导入 vless / hysteria2 / tuic / shadowsocks
+- **节点库** —— 订阅链接批量导入 vless / vmess / trojan / hysteria2 / tuic / shadowsocks，支持按实例开关国内直连分流 (`cnBypass`)
 - **节点池** —— 多节点自动故障转移，基于真实 SOCKS5 CONNECT 探测
 - **欺诈度预检** —— 区分机房 IP / 住宅 IP，高风险代理标红
 
 ### 账号与数据
 
-- **账号资料** —— 实例可绑定多个平台账号，记录用户名、备忘、2FA 密钥，启动时直达工作页
-- **Cookie 管理** —— Netscape / JSON 格式导入导出、去重、合并，启动前写入实例数据库
+- **账号资料与 2FA 验证码** —— 实例可绑定多个平台账号，内置 RFC 6238 TOTP 动态验证码（支持 Base32 与 `otpauth://totp/...` URI，实时倒计时与一键复制）
+- **Cookie 管理中心** —— 多行可视化窗口，支持 JSON / Netscape 文件导入、通过 CDP 实时导出运行中浏览器全部 Cookie、去重与一键注入（同步提供本地 API `/cookies/inject` 与 `/cookies/export`）
+- **本地保险箱** —— 独立随机盐 PBKDF2-SHA256 + AES-256-GCM 遮罩主密码加密账号密码与 2FA 密钥
+- **多窗口动作同步** —— 基于 Win32 全局低级钩子 + CDP 导航同步，支持相对坐标鼠标/键盘/滚轮广播与实时排除从窗口
 - **扩展管理** —— 本地 `_extensions` 目录批量预装
 - **彩色标签** —— 自定义标签（养号期 / 已实名 / 主账号…），支持交集并集筛选
 - **健康总览** —— 代理状态、指纹健康分、Cookie 有效期、磁盘占用一览
@@ -108,8 +110,9 @@ Windows 平台上的 **Chromium 多开 + 指纹隔离** 方案，由两部分组
 
 ### 浏览器界面增强
 
-- **右侧垂直侧边栏** —— 书签、阅读清单、历史、下载，以及**自定义站点图标**
+- **右侧垂直侧边栏** —— 书签、阅读清单、历史、下载、自定义站点图标，以及底部**实例状态 / 一键指纹自检**按钮
 - **自定义站点** —— 点 `+` 自动抓取当前网页的标题与图标加入侧边栏；右键可打开 / 编辑 / 移除
+- **8 向鼠标手势** —— 右键拖拽支持后退(`L`) / 前进(`R`) / 关闭(`DR`) / 刷新(`DU`) / 新标签(`U`) / 上下标签(`UL`/`UR`) / 恢复标签(`DL`)
 - **默认浏览器路由** —— 外部链接落到"你正在用的那个实例"，在它已有窗口里开新标签，不新开浏览器
 - **深浅色主题** —— 即时切换
 
@@ -180,7 +183,7 @@ python kernel/apply_patches.py C:\chromium\src --check
 python kernel/test_patches.py
 ```
 
-当前共 **93 项补丁**，覆盖指纹、代理、侧边栏、便携密钥、界面行为等模块。
+当前共 **95 项补丁**（适配 Chromium `160.0.8195.18` + Chrome++ `1.20.2`），覆盖多 OS 指纹（含 Worker 一致性、Apple Silicon UA-CH `architecture=arm` 与多 OS WebGL/WebGPU 联动）、原生 SOCKS5 账密、侧边栏、8 向鼠标手势、便携密钥等模块。
 
 ### 补丁设计
 
@@ -224,7 +227,8 @@ dotnet publish app/KZManager.csproj \
 
 ```bash
 # 1. 拉取对应版本源码
-#    158.0.8127.18 / 6449d9f9a6a906edff724b7b220199b3fde4615c
+#    160.0.8195.18 / 6da66569bc29b8d2576d4cff478dc6b92672105b
+#    (注：Chromium 160 新增拆分渲染核心 chrome_renderer.dll，打包时需与 chrome.dll 一同部署)
 
 # 2. 打补丁
 python kernel/apply_patches.py C:\chromium\src

@@ -163,7 +163,7 @@ public static class FinalFeatures
             psi.ArgumentList.Add("--fp-audio=on");
             psi.ArgumentList.Add("--fp-dpr=2");
             psi.ArgumentList.Add("--fp-cores=8");
-            psi.ArgumentList.Add("--fp-memory=16");
+            psi.ArgumentList.Add("--fp-memory=8");
             psi.ArgumentList.Add("--enable-unsafe-webgpu");
             psi.ArgumentList.Add("--no-first-run");
             psi.ArgumentList.Add("--no-default-browser-check");
@@ -286,8 +286,16 @@ using var dataDoc = JsonDocument.Parse(rawStr);
             var tz = root.TryGetProperty("intl", out var inL) ? inL.GetString() ?? "" : "";
             AddCheck("语言时区 (Intl)", "en-US", tz, tz == "en-US");
 
-            var dnt = root.TryGetProperty("dnt", out var dn) ? dn.GetString() ?? "" : "";
-            AddCheck("DoNotTrack 跟踪保护", "1", dnt, dnt == "1", 5);
+            if (root.TryGetProperty("hw", out var hwObj) && hwObj.TryGetProperty("mem", out var memProp))
+            {
+                var memVal = memProp.GetDouble();
+                AddCheck("设备内存规范 (deviceMemory)", "<= 8 GB (W3C)", $"{memVal} GB", memVal > 0 && memVal <= 8.0, 10);
+            }
+            if (root.TryGetProperty("worker", out var wkObj) && wkObj.TryGetProperty("match", out var wkMatch))
+            {
+                var okWk = wkMatch.GetBoolean();
+                AddCheck("WebWorker 主副线程一致", "完全一致", okWk ? "一致" : "不一致", okWk, 10);
+            }
 
             if (root.TryGetProperty("canvas", out var cv))
             {

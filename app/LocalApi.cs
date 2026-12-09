@@ -76,9 +76,9 @@ public static class LocalApi
     {
         "/launch", "/stop", "/import", "/rotate", "/template", "/loadset",
         "/warmup", "/screenshot", "/benchmark", "/export",
-        "/proxies/import", "/proxies/test", "/align", "/cookies/inject",
+        "/proxies/import", "/proxies/test", "/align", "/cookies/inject", "/cookies/export",
         "/sync/start", "/sync/stop", "/tile", "/type", "/clean",
-        "/batch/launch", "/batch/stop"
+        "/batch/launch", "/batch/stop", "/userscripts/inject", "/rpa/run"
     };
 
     public static void Start(int port = 8790)
@@ -177,6 +177,7 @@ public static class LocalApi
                         var p = Store.LoadProfile(n);
                         list.Add(new { name = n, seed = p.seed, platform = p.platform,
                                        timezone = p.timezone, proxy = Mask(p.proxy),
+                                       cdpPort = Fingerprint.CdpPortFor(n, p),
                                        running = ProcessQuery.ChromeDataDirs().ContainsKey(Paths.DataDir(n).TrimEnd('\\')) });
                     }
                     payload = new { ok = true, instances = list };
@@ -184,7 +185,7 @@ public static class LocalApi
                 case "/launch":
                     if (string.IsNullOrEmpty(name)) { code = 400; payload = new { ok = false, error = "missing name" }; break; }
                     var lr = Launcher.Run(name, Store.LoadConfig(), _ => { });
-                    payload = new { ok = lr.Ok, name, pid = lr.Pid, error = lr.Ok ? "" : (lr.Message ?? "launch failed") };
+                    payload = new { ok = lr.Ok, name, pid = lr.Pid, cdpPort = lr.CdpPort, error = lr.Ok ? "" : (lr.Message ?? "launch failed") };
                     break;
                 case "/stop":
                     if (string.IsNullOrEmpty(name)) { code = 400; payload = new { ok = false, error = "missing name" }; break; }
@@ -287,10 +288,12 @@ public static class LocalApi
                     payload = new { ok = aOk, ip = aIp, country = aCountry, timezone = aTz, lang = aLang, geo = aGeo, error = aErr };
                     break;
                 case "/connect":    // 24 自动化框架直连代码
-                    int cPort = 9222;
+                    int cPort = !string.IsNullOrEmpty(name)
+                        ? Fingerprint.CdpPortFor(name, Store.LoadProfile(name))
+                        : 9222;
                     if (int.TryParse(q["port"] ?? "", out var cp)) cPort = cp;
                     var connInfo = FrameworkConnector.GetConnectionInfo(name, cPort);
-                    payload = new { ok = true, info = connInfo };
+                    payload = new { ok = true, cdpPort = cPort, info = connInfo };
                     break;
                 case "/tile":       // 20 窗口多屏网格平铺
                     int cols = 0;
@@ -309,9 +312,106 @@ public static class LocalApi
                 case "/sync/status": // 18 同步器状态
                     payload = new { ok = true, running = ActionSynchronizer.IsRunning, master = ActionSynchronizer.MasterInstance, paused = ActionSynchronizer.IsPaused, slaves = ActionSynchronizer.ActiveSlaves };
                     break;
+                case "/sync/start":  // 18 启动同步器
+                    var masterName = q["master"] ?? name;
+                    if (string.IsNullOrEmpty(masterName)) { code = 400; payload = new { ok = false, error = "missing master" }; break; }
+                    var slavesRaw = q["slaves"] ?? "";
+                    var slaveList = string.IsNullOrWhiteSpace(slavesRaw)
+                        ? Store.ListInstances().Where(x => !string.Equals(x, masterName, StringComparison.OrdinalIgnoreCase)).ToList()
+                        : slavesRaw.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToList();
+                    var slavePorts = new Dictionary<string, int>();
+                    foreach (var sn2 in slaveList)
+                        slavePorts[sn2] = Fingerprint.CdpPortFor(sn2, Store.LoadProfile(sn2));
+                    var (sOk, sMsg) = ActionSynchronizer.StartSyncAsync(
+                        masterName, Fingerprint.CdpPortFor(masterName, Store.LoadProfile(masterName)), slavePorts).GetAwaiter().GetResult();
+                    payload = new { ok = sOk, message = sMsg, master = masterName, slaves = ActionSynchronizer.ActiveSlaves };
+                    break;
                 case "/sync/stop":   // 18 停止同步器
                     ActionSynchronizer.StopSync();
                     payload = new { ok = true, message = "同步已停止" };
+                    break;
+                case "/cookies/inject": // 13 Cookie 注入 (JSON 或 Netscape 文本)
+                    if (string.IsNullOrEmpty(name)) { code = 400; payload = new { ok = false, error = "missing name" }; break; }
+                    string cookieBody = "";
+                    if (req.HasEntityBody)
+                    {
+                        using var csr = new System.IO.StreamReader(req.InputStream, req.ContentEncoding);
+                        cookieBody = csr.ReadToEnd();
+                    }
+                    if (string.IsNullOrWhiteSpace(cookieBody)) { code = 400; payload = new { ok = false, error = "empty cookie payload" }; break; }
+                    var cItems = cookieBody.TrimStart().StartsWith("[")
+                        ? CookieManager.ParseJson(cookieBody)
+                        : CookieManager.ParseNetscape(cookieBody);
+                    int ckPort = int.TryParse(q["port"] ?? "", out var ckp) ? ckp : Fingerprint.CdpPortFor(name, Store.LoadProfile(name));
+                    var (ckOk, ckCnt, ckErr) = CookieManager.InjectViaCdpAsync(ckPort, cItems).GetAwaiter().GetResult();
+                    payload = new { ok = ckOk, injected = ckCnt, cdpPort = ckPort, error = ckErr };
+                    break;
+                case "/cookies/export": // 13b Cookie 实时导出 (JSON 或 Netscape)
+                    if (string.IsNullOrEmpty(name)) { code = 400; payload = new { ok = false, error = "missing name" }; break; }
+                    int ckExpPort = int.TryParse(q["port"] ?? "", out var ckep) ? ckep : Fingerprint.CdpPortFor(name, Store.LoadProfile(name));
+                    var (ceOk, ceList, ceErr) = CookieManager.ExportViaCdpAsync(ckExpPort).GetAwaiter().GetResult();
+                    var ceFmt = (q["format"] ?? "json").ToLowerInvariant();
+                    payload = new {
+                        ok = ceOk,
+                        count = ceList.Count,
+                        cdpPort = ckExpPort,
+                        format = ceFmt,
+                        netscape = ceFmt == "netscape" ? CookieManager.ExportNetscape(ceList) : null,
+                        cookies = ceFmt == "netscape" ? null : ceList,
+                        error = ceErr
+                    };
+                    break;
+                case "/batch/launch": // 批量错峰启动
+                    var bLaunchNames = string.IsNullOrWhiteSpace(q["names"])
+                        ? Store.ListInstances()
+                        : q["names"]!.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToList();
+                    int bDelay = int.TryParse(q["delay"] ?? "", out var bd) ? Math.Clamp(bd, 0, 10) : 2;
+                    var bRep = BatchEngine.BatchLaunchAsync(bLaunchNames, Store.LoadConfig(), bDelay).GetAwaiter().GetResult();
+                    payload = new { ok = bRep.Failed == 0, total = bRep.Total, succeeded = bRep.Succeeded, failed = bRep.Failed, details = bRep.Details };
+                    break;
+                case "/batch/stop":   // 批量停止
+                    var bStopNames = string.IsNullOrWhiteSpace(q["names"])
+                        ? Store.ListInstances()
+                        : q["names"]!.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToList();
+                    var bStopRep = BatchEngine.BatchStop(bStopNames);
+                    payload = new { ok = true, total = bStopRep.Total, succeeded = bStopRep.Succeeded, details = bStopRep.Details };
+                    break;
+                case "/type":         // 19 拟人化按键输入
+                    if (string.IsNullOrEmpty(name)) { code = 400; payload = new { ok = false, error = "missing name" }; break; }
+                    string typeText = q["text"] ?? "";
+                    if (string.IsNullOrEmpty(typeText) && req.HasEntityBody)
+                    {
+                        using var tsr = new System.IO.StreamReader(req.InputStream, req.ContentEncoding);
+                        typeText = tsr.ReadToEnd();
+                    }
+                    int tPort = int.TryParse(q["port"] ?? "", out var tp) ? tp : Fingerprint.CdpPortFor(name, Store.LoadProfile(name));
+                    var tSteps = new List<SimpleRpa.RpaStep> { new() { Action = "type", Value = typeText } };
+                    var tRep = SimpleRpa.ExecuteAsync(tPort, tSteps).GetAwaiter().GetResult();
+                    payload = new { ok = tRep.Ok, cdpPort = tPort, error = tRep.Error };
+                    break;
+                case "/userscripts/inject": // 21 隐蔽脚本注入
+                    if (string.IsNullOrEmpty(name)) { code = 400; payload = new { ok = false, error = "missing name" }; break; }
+                    int uPort = int.TryParse(q["port"] ?? "", out var up) ? up : Fingerprint.CdpPortFor(name, Store.LoadProfile(name));
+                    var (uOk, uCnt, uErr) = InjectUserscriptsOnPort(uPort).GetAwaiter().GetResult();
+                    payload = new { ok = uOk, injected = uCnt, cdpPort = uPort, error = uErr };
+                    break;
+                case "/rpa/run":      // 25 轻量 RPA 步骤执行
+                    if (string.IsNullOrEmpty(name)) { code = 400; payload = new { ok = false, error = "missing name" }; break; }
+                    string rpaBody = "";
+                    if (req.HasEntityBody)
+                    {
+                        using var rsr = new System.IO.StreamReader(req.InputStream, req.ContentEncoding);
+                        rpaBody = rsr.ReadToEnd();
+                    }
+                    var rpaSteps = JsonSerializer.Deserialize<List<SimpleRpa.RpaStep>>(rpaBody, Json.Loose) ?? new();
+                    int rPort = int.TryParse(q["port"] ?? "", out var rp) ? rp : Fingerprint.CdpPortFor(name, Store.LoadProfile(name));
+                    var rpaRep = SimpleRpa.ExecuteAsync(rPort, rpaSteps).GetAwaiter().GetResult();
+                    payload = new { ok = rpaRep.Ok, completed = rpaRep.CompletedSteps, logs = rpaRep.Logs, error = rpaRep.Error };
+                    break;
+                case "/totp":         // 2FA TOTP 动态码
+                    var sec = q["secret"] ?? "";
+                    var (totpOk, totpCode, totpRem, totpErr) = TotpHelper.Generate(sec);
+                    payload = new { ok = totpOk, code = totpCode, remaining = totpRem, error = totpErr };
                     break;
                 case "/benchmark":  // 26 逐项跑分检测报告
                     var cfgB = Store.LoadConfig();
@@ -363,6 +463,37 @@ public static class LocalApi
         int diff = 0;
         for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
         return diff == 0;
+    }
+
+    static async Task<(bool ok, int count, string error)> InjectUserscriptsOnPort(int cdpPort)
+    {
+        try
+        {
+            using var hc = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            var json = await hc.GetStringAsync($"http://127.0.0.1:{cdpPort}/json/list");
+            using var doc = JsonDocument.Parse(json);
+            string? wsUrl = null;
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                if (el.TryGetProperty("type", out var ty) && ty.GetString() == "page" &&
+                    el.TryGetProperty("webSocketDebuggerUrl", out var wsProp))
+                {
+                    wsUrl = wsProp.GetString();
+                    if (!string.IsNullOrEmpty(wsUrl)) break;
+                }
+            }
+            if (string.IsNullOrEmpty(wsUrl)) return (false, 0, $"端口 {cdpPort} 未找到 CDP 页面");
+            using var ws = new System.Net.WebSockets.ClientWebSocket();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await ws.ConnectAsync(new Uri(wsUrl), cts.Token);
+            int n = await UserscriptManager.InjectScriptsAsync(ws, cts.Token);
+            await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+            return (true, n, "");
+        }
+        catch (Exception e)
+        {
+            return (false, 0, e.Message);
+        }
     }
 
     static string Mask(string? proxy)

@@ -41,14 +41,46 @@ public static class FingerprintDiagnostic
             else if (level == "warning") { rep.RiskScore += (riskWeight / 2); }
         }
 
-        // 1. 平台与 WebGL 显卡一致性
+        // 1. 平台与 WebGL 显卡一致性 (Windows / macOS / Linux 全矩阵)
         var plat = (p.platform ?? "windows").ToLowerInvariant();
         var gl = (p.fp_webgl ?? "").ToLowerInvariant();
-        if (plat == "macos" && gl.Contains("nvidia"))
+        if (plat == "macos" && (gl.Contains("nvidia") || gl.Contains("amd") || gl.Contains("mesa")))
         {
             Add("error", "系统与显卡驱动特征致命冲突",
-                "当前声明为 macOS 系统，但 WebGL 显卡配置为 NVIDIA GPU（现代 macOS 严禁/无 NVIDIA 驱动支持）",
-                "请将 WebGL 显卡改为 Apple 或 Intel Mac 核显", 35);
+                $"当前声明为 macOS 系统，但 WebGL 显卡配置为 {p.fp_webgl}（现代 macOS 不存在该显卡驱动栈）",
+                "请将 WebGL 显卡改为 apple (Apple Silicon Metal) 或 intel (Intel Mac)", 35);
+        }
+        else if (plat == "windows" && (gl == "apple" || gl == "mesa"))
+        {
+            Add("error", "系统与显卡驱动特征冲突",
+                $"当前声明为 Windows 系统，但 WebGL 显卡配置为 {p.fp_webgl}（Windows D3D11 不可能出现 Apple Metal / Linux Mesa）",
+                "请将 WebGL 显卡改为 nvidia / amd / intel 或留空自动派生", 35);
+        }
+        else if (plat == "linux" && gl == "apple")
+        {
+            Add("error", "系统与显卡驱动特征冲突",
+                "当前声明为 Linux 系统，但 WebGL 显卡配置为 apple (Metal)",
+                "请将 WebGL 显卡改为 mesa / intel / amd / nvidia", 30);
+        }
+
+        // 1b. W3C deviceMemory 上限与桌面触控点数检查
+        if (int.TryParse(p.fp_memory, out var memGb) && memGb > 8)
+        {
+            Add("error", "deviceMemory 超出 W3C 8GB 规范上限",
+                $"当前配置内存为 {memGb} GB，而真实 Chrome 遵循 W3C 规范最高仅报告 8 GB，高值极易被反爬识别",
+                "请将 fp_memory 限制在 2 / 4 / 8", 25);
+        }
+        if (int.TryParse(p.fp_touch, out var touchPts) && touchPts > 0)
+        {
+            Add("warning", "桌面环境配置了非零触控点数",
+                $"当前 maxTouchPoints = {touchPts}，普通桌面浏览器通常为 0",
+                "建议留空或设为 0（仅模拟触屏设备时开启）", 10);
+        }
+        if (string.Equals(p.fp_dnt, "1", StringComparison.OrdinalIgnoreCase))
+        {
+            Add("warning", "DoNotTrack (DNT=1) 易增加指纹唯一性",
+                "真实 Chrome 默认不发送 DNT（navigator.doNotTrack = null），主动开启反而更显眼",
+                "建议保持留空/原生状态", 8);
         }
 
         // 2. 平台与 DPR 屏幕缩放一致性
@@ -115,5 +147,84 @@ public static class FingerprintDiagnostic
         }
 
         return rep;
+    }
+
+    /// <summary>一键自动修复常见高危/告警指纹冲突，返回实际执行的修改说明列表。</summary>
+    public static List<string> AutoFix(Profile p)
+    {
+        var fixes = new List<string>();
+        var plat = (p.platform ?? "windows").ToLowerInvariant();
+        var gl = (p.fp_webgl ?? "").ToLowerInvariant();
+
+        if (plat == "macos" && (gl.Contains("nvidia") || gl.Contains("amd") || gl.Contains("mesa")))
+        {
+            p.fp_webgl = "apple";
+            fixes.Add("WebGL 显卡已修正为 apple (macOS Apple Silicon Metal)");
+        }
+        else if (plat == "windows" && (gl == "apple" || gl == "mesa"))
+        {
+            p.fp_webgl = "nvidia";
+            fixes.Add("WebGL 显卡已修正为 nvidia (Windows D3D11)");
+        }
+        else if (plat == "linux" && gl == "apple")
+        {
+            p.fp_webgl = "mesa";
+            fixes.Add("WebGL 显卡已修正为 mesa (Linux OpenGL)");
+        }
+
+        if (int.TryParse(p.fp_memory, out var memGb) && memGb > 8)
+        {
+            p.fp_memory = "8";
+            fixes.Add($"deviceMemory 已从 {memGb} GB 收敛至 W3C 上限 8 GB");
+        }
+
+        if (int.TryParse(p.fp_touch, out var touchPts) && touchPts > 0)
+        {
+            p.fp_touch = "";
+            fixes.Add("maxTouchPoints 已恢复桌面默认 0");
+        }
+
+        if (string.Equals(p.fp_dnt, "1", StringComparison.OrdinalIgnoreCase))
+        {
+            p.fp_dnt = "";
+            fixes.Add("doNotTrack 已恢复浏览器原生 (null)");
+        }
+
+        if (plat == "macos" && double.TryParse(p.fp_dpr, out var dprVal) &&
+            Math.Abs(dprVal - 2.0) > 0.01 && Math.Abs(dprVal - 1.0) > 0.01)
+        {
+            p.fp_dpr = "2";
+            fixes.Add($"macOS DPR 已从 {p.fp_dpr} 修正为 2 (Retina)");
+        }
+
+        bool hasProxy = !string.IsNullOrEmpty(p.proxy) || !string.IsNullOrEmpty(p.node);
+        var webrtc = (p.webrtc ?? "").ToLowerInvariant();
+        if (hasProxy && (webrtc == "direct" || webrtc == "off" || string.IsNullOrEmpty(webrtc)))
+        {
+            p.webrtc = "strict";
+            fixes.Add("WebRTC 策略已加固为 strict（防止私网 IP 泄漏）");
+        }
+
+        var reg = ProxyPrecheck.InferDeclared(p.name, p.timezone, p.region);
+        var tz = (p.timezone ?? "").ToLowerInvariant();
+        if (reg == "US" && (tz.Contains("asia/") || tz.Contains("europe/")))
+        {
+            p.timezone = "America/New_York";
+            fixes.Add("美国地区时区已修正为 America/New_York");
+        }
+        else if (reg == "JP" && !tz.Contains("tokyo"))
+        {
+            p.timezone = "Asia/Tokyo";
+            fixes.Add("日本地区时区已修正为 Asia/Tokyo");
+        }
+
+        var lang = (p.lang ?? "").ToLowerInvariant();
+        if ((reg == "US" || reg == "GB") && lang.StartsWith("zh"))
+        {
+            p.lang = reg == "GB" ? "en-GB,en" : "en-US,en";
+            fixes.Add($"语言已与 {reg} 地区对齐为 {p.lang}");
+        }
+
+        return fixes;
     }
 }

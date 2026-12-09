@@ -41,11 +41,19 @@ public static class HealthScore
             var it = new Item { Name = name, Score = 100 };
             void Deduct(int n, string why) { it.Score -= n; it.Issues.Add(why); }
 
-            // 代理
+            // 代理（支持直填 proxy 或节点 node）
             if (string.IsNullOrWhiteSpace(p.proxy) && string.IsNullOrWhiteSpace(p.node))
                 Deduct(15, "未配置代理（直连）");
-            else if (!Fingerprint.ValidProxy(p.proxy ?? "", out var perr))
+            else if (!string.IsNullOrWhiteSpace(p.proxy) && !Fingerprint.ValidProxy(p.proxy, out var perr))
                 Deduct(25, "代理格式不合法: " + perr);
+
+            // 跨维度指纹冲突诊断（OS/GPU/W3C 内存上限/触控/DNT 等）
+            var diag = FingerprintDiagnostic.Diagnose(p);
+            foreach (var di in diag.Items)
+            {
+                if (di.Level == "error") Deduct(15, di.Title);
+                else if (di.Level == "warning") Deduct(6, di.Title);
+            }
 
             // 地区声明 vs 出口
             var declared = ProxyPrecheck.InferDeclared(name, p.timezone, p.region);

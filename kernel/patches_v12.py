@@ -100,18 +100,26 @@ def patch_tls(src_root: Path, rep):
     if not p.exists():
         _rec(rep, name, "FAILED", "missing"); return
     x = _read(p)
+    if "PATCH:v12-tls-v2" in x:
+        _rec(rep, name, "ALREADY"); return
+    old_v12 = ("    // PATCH:v12-tls - GREASE stays on by default; when opted in,\n"
+               "    // a per-seed subset of TLS extensions is toggled (still valid).\n"
+               "    SSL_CTX_set_grease_enabled(ssl_ctx_.get(),\n"
+               "        fp_proto::On(\"fp-tls\") ? (fp_proto::Pick(2, 0x7451) ? 1 : 0)\n"
+               "                              : 1);")
+    new_v12 = ("    // PATCH:v12-tls // PATCH:v12-tls-v2 - keep GREASE always ON\n"
+               "    // (real Chrome always enables GREASE; disabling it looks anomalous).\n"
+               "    (void)fp_proto::Seed();\n"
+               "    SSL_CTX_set_grease_enabled(ssl_ctx_.get(), 1);")
+    if old_v12 in x:
+        _write(p, x.replace(old_v12, new_v12, 1)); _rec(rep, name, "APPLIED", "upgraded to v2"); return
     if "PATCH:v12-tls" in x:
         _rec(rep, name, "ALREADY"); return
     x = _ins(x)
     a = "    SSL_CTX_set_grease_enabled(ssl_ctx_.get(), 1);"
-    b = ("    // PATCH:v12-tls - GREASE stays on by default; when opted in,\n"
-         "    // a per-seed subset of TLS extensions is toggled (still valid).\n"
-         "    SSL_CTX_set_grease_enabled(ssl_ctx_.get(),\n"
-         "        fp_proto::On(\"fp-tls\") ? (fp_proto::Pick(2, 0x7451) ? 1 : 0)\n"
-         "                              : 1);")
     if a not in x:
         _rec(rep, name, "FAILED", "anchor"); return
-    _write(p, x.replace(a, b, 1)); _rec(rep, name, "APPLIED")
+    _write(p, x.replace(a, new_v12, 1)); _rec(rep, name, "APPLIED")
 
 
 def patch_quic(src_root: Path, rep):

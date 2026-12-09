@@ -141,7 +141,9 @@ public partial class EditDialog : Window
              ("proxy",    "代理 socks5://host:port（或 http://）",  Text(p.proxy)),
             ("rows",     "书签栏行数 1-15",          Text(p.rows)),
             ("node",     "节点 / 节点池",            NodeCombo(p.node)),
+            ("region",   "声明地区（如 US/JP/GB）",   Text(p.region)),
             ("geo",      "坐标 lat,lon,精度",        Text(p.geo)),
+            ("defaultAccountUrl", "启动直达页 URL（可选）", Text(p.defaultAccountUrl)),
             ("tags",     "标签（搜索用）",            Text(p.tags)),
             ("extra",    "额外参数",                 Text(p.extra)),
         });
@@ -150,16 +152,19 @@ public partial class EditDialog : Window
 
         var right = BuildColumn(new (string key, string label, Control ctl)[]
         {
-            ("fp_cores",  "CPU 核数",        Combo(new[] { "", "4", "8", "12", "16", "24", "32" }, p.fp_cores)),
-            ("fp_memory", "内存 GB",         Combo(new[] { "", "2", "4", "8", "16", "32" }, p.fp_memory)),
-            ("fp_screen", "分辨率 WxH",      Combo(new[] { "", "1920x1080", "2560x1440", "1600x900", "1366x768", "3840x2160", "1280x720", "2560x1600" }, p.fp_screen)),
+            ("fp_cores",  "CPU 核数",        Combo(new[] { "", "4", "8", "12", "16", "24" }, p.fp_cores)),
+            ("fp_memory", "内存 GB（W3C规范上限8）", Combo(new[] { "", "2", "4", "8" }, p.fp_memory)),
+            ("fp_screen", "分辨率 WxH",      Combo(new[] { "", "1920x1080", "2560x1440", "1600x900", "1366x768", "3840x2160", "1280x720", "2560x1600", "1728x1117", "1440x900" }, p.fp_screen)),
             ("fp_dpr",    "像素比 DPR",      Combo(new[] { "", "1", "1.25", "1.5", "2", "3" }, p.fp_dpr)),
             ("fp_canvas", "Canvas 噪声",     Combo(new[] { "", "on", "off" }, p.fp_canvas)),
-            ("fp_webgl",  "WebGL 型号",      Combo(new[] { "", "nvidia", "amd", "intel", "off" }, p.fp_webgl)),
+            ("fp_webgl",  "WebGL 型号",      Combo(new[] { "", "nvidia", "amd", "intel", "apple", "mesa", "off" }, p.fp_webgl)),
             ("fp_audio",  "音频噪声",        Combo(new[] { "", "on", "off" }, p.fp_audio)),
             ("fp_fonts",  "字体伪装",        Combo(new[] { "", "on", "off" }, p.fp_fonts)),
-            ("webrtc",    "WebRTC IP 防泄漏", Combo(new[] { "", "public", "strict", "off" }, p.webrtc)),
+            ("webrtc",    "WebRTC IP 防泄漏", Combo(new[] { "", "strict", "public", "off", "disabled" }, p.webrtc)),
             ("sidebar",   "右侧侧边栏",       Combo(new[] { "", "on", "off" }, p.sidebar)),
+            ("cnBypass",  "国内域名直连分流", Combo(new[] { "on", "off" }, p.cnBypass ? "on" : "off")),
+            ("killSwitch","代理断线熔断 (Kill Switch)", Combo(new[] { "off", "on" }, p.killSwitch ? "on" : "off")),
+            ("mouseGestures", "右键鼠标手势", Combo(new[] { "on", "off" }, p.mouseGestures ? "on" : "off")),
         });
         Grid.SetColumn(right, 2);
         cols.Children.Add(right);
@@ -391,7 +396,11 @@ public partial class EditDialog : Window
         r.webrtc = Get("webrtc");
         r.sidebar = Get("sidebar");
         r.geo = Get("geo");
+        r.defaultAccountUrl = Get("defaultAccountUrl");
         r.tags = Get("tags");
+        r.cnBypass = !string.Equals(Get("cnBypass"), "off", StringComparison.OrdinalIgnoreCase);
+        r.killSwitch = string.Equals(Get("killSwitch"), "on", StringComparison.OrdinalIgnoreCase);
+        r.mouseGestures = !string.Equals(Get("mouseGestures"), "off", StringComparison.OrdinalIgnoreCase);
         r.icon = _iconValue;
 
         // 节点：库里的名字换成真链接，池逐段解析
@@ -563,14 +572,30 @@ public partial class EditDialog : Window
     void Random_Click(object sender, RoutedEventArgs e)
     {
         var rnd = Random.Shared;
+        var plat = Get("platform").ToLowerInvariant();
         Set("seed", rnd.Next(10000, 999999).ToString());
-        Set("fp_cores", new[] { "4", "8", "12", "16", "24", "32" }[rnd.Next(6)]);
-        Set("fp_memory", new[] { "2", "4", "8", "16", "32" }[rnd.Next(5)]);
-        Set("fp_screen", new[] { "1920x1080", "2560x1440", "1600x900", "1366x768", "3840x2160", "1280x720" }[rnd.Next(6)]);
-        Set("fp_dpr", new[] { "1", "1.25", "1.5", "2", "3" }[rnd.Next(5)]);
-        Set("fp_canvas", rnd.Next(2) == 0 ? "on" : "off");
-        Set("fp_webgl", new[] { "nvidia", "amd", "intel" }[rnd.Next(3)]);
-        Set("fp_audio", rnd.Next(2) == 0 ? "on" : "off");
-        Set("fp_fonts", rnd.Next(2) == 0 ? "on" : "off");
+        Set("fp_cores", new[] { "4", "8", "12", "16" }[rnd.Next(4)]);
+        Set("fp_memory", new[] { "4", "8" }[rnd.Next(2)]);
+        if (plat == "macos")
+        {
+            Set("fp_screen", new[] { "1440x900", "1728x1117", "2560x1600" }[rnd.Next(3)]);
+            Set("fp_dpr", "2");
+            Set("fp_webgl", new[] { "apple", "intel" }[rnd.Next(2)]);
+        }
+        else if (plat == "linux")
+        {
+            Set("fp_screen", new[] { "1920x1080", "2560x1440" }[rnd.Next(2)]);
+            Set("fp_dpr", "1");
+            Set("fp_webgl", new[] { "mesa", "amd", "nvidia" }[rnd.Next(3)]);
+        }
+        else
+        {
+            Set("fp_screen", new[] { "1920x1080", "2560x1440", "1600x900" }[rnd.Next(3)]);
+            Set("fp_dpr", new[] { "1", "1.25", "1.5" }[rnd.Next(3)]);
+            Set("fp_webgl", new[] { "nvidia", "amd", "intel" }[rnd.Next(3)]);
+        }
+        Set("fp_canvas", "on");
+        Set("fp_audio", "on");
+        Set("fp_fonts", "on");
     }
 }

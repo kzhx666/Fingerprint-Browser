@@ -2,11 +2,11 @@
 # Chromium 源码版本基准配置与发布验收门禁
 # ==============================================================================
 
-CHROMIUM_VERSION=158.0.8127.18
-CHROMIUM_COMMIT=6449d9f9a6a906edff724b7b220199b3fde4615c
-CHROMIUM_DATE=2026-11-03
-CHANNEL=stable
-TAG=158.0.8127.18
+CHROMIUM_VERSION=160.0.8195.18
+CHROMIUM_COMMIT=6da66569bc29b8d2576d4cff478dc6b92672105b
+CHROMIUM_DATE=2026-12-08
+CHANNEL=dev
+TAG=160.0.8195.18
 
 # 官方编译参数配置
 GN_ARGS=is_official_build=true symbol_level=0 proprietary_codecs=true ffmpeg_branding=Chrome is_component_build=false target_cpu=x64

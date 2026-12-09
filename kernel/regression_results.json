@@ -1,10 +1,10 @@
 {
-  "timestamp": "2026-11-11 15:35:34",
+  "timestamp": "2026-12-09 09:32:45",
   "chrome_exe": "D:\\KZBuild\\App\\chrome.exe",
-  "probe_path": "C:\\KZPublish\\kz-profile-manager\\probe_full.html",
+  "probe_path": "C:\\KZPublish\\kz-profile-manager\\tests\\probe_full.html",
   "results": {
     "A": {
-      "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
       "platform": "Win32",
       "intl": "en-US",
       "langs": "en-US,en",
@@ -14,36 +14,36 @@
         "brands": [
           {
             "brand": "Chromium",
-            "version": "158"
-          },
-          {
-            "brand": "Not.A/Brand",
-            "version": "24"
+            "version": "160"
           },
           {
             "brand": "Google Chrome",
-            "version": "158"
+            "version": "160"
+          },
+          {
+            "brand": "Not)A;Brand",
+            "version": "99"
           }
         ],
         "mobile": false,
         "model": "",
         "platform": "Windows",
         "platformVersion": "10.0.0",
-        "uaFullVersion": "158.0.8127.18"
+        "uaFullVersion": "160.0.8195.18"
       },
       "screen": {
         "w": 1920,
         "h": 1080,
         "dpr": 2,
-        "cd": 30,
-        "pd": 30
+        "cd": 24,
+        "pd": 24
       },
       "hw": {
         "cores": 8,
-        "mem": 16
+        "mem": 8
       },
-      "maxTouch": 5,
-      "dnt": "1",
+      "maxTouch": 0,
+      "dnt": null,
       "netinfo": {
         "type": "4g",
         "dl": 8.288,
@@ -90,7 +90,7 @@
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2637244688 1 udp 2113937151 f8c3398e-47b4-4410-a745-5c2645fa2f1a.local 17559 typ host generation 0 ufrag xSsa network-cost 999"
+          "candidate:2468582379 1 udp 2113937151 8716bbc6-bedf-45e8-bef8-1c2c6844eb2c.local 17559 typ host generation 0 ufrag qNHb network-cost 999"
         ],
         "priv": 0
       },
@@ -103,10 +103,19 @@
       "geo": {
         "lat": 34.0522,
         "lon": -118.2437
+      },
+      "worker": {
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "platform": "Win32",
+        "cores": 8,
+        "mem": 8,
+        "langs": "en-US,en",
+        "tz": "America/Los_Angeles",
+        "match": true
       }
     },
     "B": {
-      "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
       "platform": "Win32",
       "intl": "en-US",
       "langs": "en-US,en",
@@ -116,40 +125,40 @@
         "brands": [
           {
             "brand": "Chromium",
-            "version": "158"
-          },
-          {
-            "brand": "Not.A/Brand",
-            "version": "24"
+            "version": "160"
           },
           {
             "brand": "Google Chrome",
-            "version": "158"
+            "version": "160"
+          },
+          {
+            "brand": "Not)A;Brand",
+            "version": "99"
           }
         ],
         "mobile": false,
         "model": "",
         "platform": "Windows",
         "platformVersion": "10.0.0",
-        "uaFullVersion": "158.0.8127.18"
+        "uaFullVersion": "160.0.8195.18"
       },
       "screen": {
         "w": 2560,
         "h": 1440,
-        "dpr": 2,
-        "cd": 30,
-        "pd": 30
+        "dpr": 1,
+        "cd": 24,
+        "pd": 24
       },
       "hw": {
         "cores": 8,
-        "mem": 16
+        "mem": 8
       },
-      "maxTouch": 2,
-      "dnt": "1",
+      "maxTouch": 0,
+      "dnt": null,
       "netinfo": {
         "type": "4g",
         "dl": 7.0280000000000005,
-        "rtt": 100
+        "rtt": 150
       },
       "storage": {
         "q": 53687091200,
@@ -179,20 +188,20 @@
       "webgl": {
         "v": "WebKit",
         "r": "WebKit WebGL",
-        "uv": "Google Inc. (Intel)",
-        "ur": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "uv": "Google Inc. (NVIDIA)",
+        "ur": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
         "maxTex": 16384
       },
       "webgpu": {
-        "vendor": "intel",
-        "arch": "gen9",
+        "vendor": "nvidia",
+        "arch": "ampere",
         "maxTex": 16384
       },
       "audio": "fba46278",
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:956825116 1 udp 2113937151 5f0503ba-ec97-48f1-b8bb-040b14390e36.local 21424 typ host generation 0 ufrag trOe network-cost 999"
+          "candidate:2946688280 1 udp 2113937151 8d075be3-58cf-48e8-ab02-a2de3e268fb7.local 21424 typ host generation 0 ufrag bmPW network-cost 999"
         ],
         "priv": 0
       },
@@ -202,13 +211,19 @@
         "charging": true,
         "level": 1
       },
-      "geo": {
-        "lat": 34.0522,
-        "lon": -118.2437
+      "geo": "ERR User denied Geolocation",
+      "worker": {
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "platform": "Win32",
+        "cores": 8,
+        "mem": 8,
+        "langs": "en-US,en",
+        "tz": "America/Los_Angeles",
+        "match": true
       }
     },
     "C": {
-      "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
       "platform": "Win32",
       "intl": "en-US",
       "langs": "en-US,en",
@@ -218,36 +233,36 @@
         "brands": [
           {
             "brand": "Chromium",
-            "version": "158"
-          },
-          {
-            "brand": "Not.A/Brand",
-            "version": "24"
+            "version": "160"
           },
           {
             "brand": "Google Chrome",
-            "version": "158"
+            "version": "160"
+          },
+          {
+            "brand": "Not)A;Brand",
+            "version": "99"
           }
         ],
         "mobile": false,
         "model": "",
         "platform": "Windows",
         "platformVersion": "10.0.0",
-        "uaFullVersion": "158.0.8127.18"
+        "uaFullVersion": "160.0.8195.18"
       },
       "screen": {
         "w": 2560,
         "h": 1440,
-        "dpr": 2,
+        "dpr": 1.5,
         "cd": 24,
         "pd": 24
       },
       "hw": {
-        "cores": 8,
-        "mem": 16
+        "cores": 12,
+        "mem": 4
       },
-      "maxTouch": 4,
-      "dnt": "1",
+      "maxTouch": 0,
+      "dnt": null,
       "netinfo": {
         "type": "4g",
         "dl": 8.372,
@@ -281,20 +296,20 @@
       "webgl": {
         "v": "WebKit",
         "r": "WebKit WebGL",
-        "uv": "Google Inc. (Intel)",
-        "ur": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "uv": "Google Inc. (AMD)",
+        "ur": "ANGLE (AMD, AMD Radeon RX 6600 Direct3D11 vs_5_0 ps_5_0, D3D11)",
         "maxTex": 16384
       },
       "webgpu": {
-        "vendor": "intel",
-        "arch": "gen9",
+        "vendor": "amd",
+        "arch": "rdna2",
         "maxTex": 16384
       },
       "audio": "3ff6fb95",
       "webrtc": {
         "n": 1,
         "c": [
-          "candidate:2577253936 1 udp 2113937151 95e5a805-771c-4d8d-933e-52a78977b98f.local 23546 typ host generation 0 ufrag wtZN network-cost 999"
+          "candidate:2102331412 1 udp 2113937151 5b912d02-a0d1-4014-8888-27a250c246ca.local 23546 typ host generation 0 ufrag nLCQ network-cost 999"
         ],
         "priv": 0
       },
@@ -304,17 +319,239 @@
         "charging": true,
         "level": 1
       },
-      "geo": {
-        "lat": 34.0522,
-        "lon": -118.2437
+      "geo": "ERR User denied Geolocation",
+      "worker": {
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "platform": "Win32",
+        "cores": 12,
+        "mem": 4,
+        "langs": "en-US,en",
+        "tz": "America/Los_Angeles",
+        "match": true
+      }
+    },
+    "MAC": {
+      "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "platform": "MacIntel",
+      "intl": "en-US",
+      "langs": "en-US,en",
+      "uadHE": {
+        "architecture": "arm",
+        "bitness": "64",
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "160"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "160"
+          },
+          {
+            "brand": "Not)A;Brand",
+            "version": "99"
+          }
+        ],
+        "mobile": false,
+        "model": "",
+        "platform": "macOS",
+        "platformVersion": "14.5.0",
+        "uaFullVersion": "160.0.8195.18"
+      },
+      "screen": {
+        "w": 2560,
+        "h": 1440,
+        "dpr": 2,
+        "cd": 30,
+        "pd": 30
+      },
+      "hw": {
+        "cores": 8,
+        "mem": 8
+      },
+      "maxTouch": 0,
+      "dnt": null,
+      "netinfo": {
+        "type": "4g",
+        "dl": 8.372,
+        "rtt": 100
+      },
+      "storage": {
+        "q": 53687091200,
+        "u": 0
+      },
+      "perm": "prompt",
+      "plugins": [
+        "PDF Viewer",
+        "Chrome PDF Viewer",
+        "Chromium PDF Viewer",
+        "Microsoft Edge PDF Viewer",
+        "WebKit built-in PDF"
+      ],
+      "mimeTypes": [
+        "application/pdf",
+        "text/pdf"
+      ],
+      "voices": [],
+      "canvas": {
+        "toDataURL": "86a1a21f",
+        "toBlob": "86a1a21f",
+        "equal": true,
+        "roundtrip": "86a1a21f",
+        "roundtripOk": true,
+        "pureOk": true
+      },
+      "webgl": {
+        "v": "WebKit",
+        "r": "WebKit WebGL",
+        "uv": "Google Inc. (Apple)",
+        "ur": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+        "maxTex": 16384
+      },
+      "webgpu": {
+        "vendor": "apple",
+        "arch": "metal-3",
+        "maxTex": 16384
+      },
+      "audio": "652017e8",
+      "webrtc": {
+        "n": 1,
+        "c": [
+          "candidate:2239019200 1 udp 2113937151 77809aa0-2dc1-45fe-a1b5-ed2e6ba1df66.local 27125 typ host generation 0 ufrag r0/E network-cost 999"
+        ],
+        "priv": 0
+      },
+      "fontArial": true,
+      "fontTimes": true,
+      "battery": {
+        "charging": true,
+        "level": 1
+      },
+      "geo": "ERR User denied Geolocation",
+      "worker": {
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "platform": "MacIntel",
+        "cores": 8,
+        "mem": 8,
+        "langs": "en-US,en",
+        "tz": "America/New_York",
+        "match": true
+      }
+    },
+    "LNX": {
+      "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "platform": "Linux x86_64",
+      "intl": "en-GB",
+      "langs": "en-GB,en",
+      "uadHE": {
+        "architecture": "x86",
+        "bitness": "64",
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "160"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "160"
+          },
+          {
+            "brand": "Not)A;Brand",
+            "version": "99"
+          }
+        ],
+        "mobile": false,
+        "model": "",
+        "platform": "Linux",
+        "platformVersion": "",
+        "uaFullVersion": "160.0.8195.18"
+      },
+      "screen": {
+        "w": 1600,
+        "h": 900,
+        "dpr": 1,
+        "cd": 24,
+        "pd": 24
+      },
+      "hw": {
+        "cores": 8,
+        "mem": 8
+      },
+      "maxTouch": 0,
+      "dnt": null,
+      "netinfo": {
+        "type": "4g",
+        "dl": 4.0040000000000004,
+        "rtt": 100
+      },
+      "storage": {
+        "q": 53687091200,
+        "u": 0
+      },
+      "perm": "prompt",
+      "plugins": [
+        "PDF Viewer",
+        "Chrome PDF Viewer",
+        "Chromium PDF Viewer",
+        "Microsoft Edge PDF Viewer",
+        "WebKit built-in PDF"
+      ],
+      "mimeTypes": [
+        "application/pdf",
+        "text/pdf"
+      ],
+      "voices": [],
+      "canvas": {
+        "toDataURL": "aaefe7e0",
+        "toBlob": "aaefe7e0",
+        "equal": true,
+        "roundtrip": "aaefe7e0",
+        "roundtripOk": true,
+        "pureOk": true
+      },
+      "webgl": {
+        "v": "WebKit",
+        "r": "WebKit WebGL",
+        "uv": "Google Inc. (Intel)",
+        "ur": "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
+        "maxTex": 16384
+      },
+      "webgpu": {
+        "vendor": "intel",
+        "arch": "gen9",
+        "maxTex": 16384
+      },
+      "audio": "fd30fdd2",
+      "webrtc": {
+        "n": 1,
+        "c": [
+          "candidate:1205519672 1 udp 2113937151 3da66863-fe13-445b-96bf-15c9c8c3a219.local 22891 typ host generation 0 ufrag 97NY network-cost 999"
+        ],
+        "priv": 0
+      },
+      "fontArial": false,
+      "fontTimes": false,
+      "battery": {
+        "charging": true,
+        "level": 1
+      },
+      "geo": "ERR User denied Geolocation",
+      "worker": {
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "platform": "Linux x86_64",
+        "cores": 8,
+        "mem": 8,
+        "langs": "en-GB,en",
+        "tz": "Europe/London",
+        "match": true
       }
     }
   },
   "checks": [
     {
-      "name": "UA 含 Windows NT 10.0",
+      "name": "UA 为 Chrome/160 且含 Windows NT 10.0",
       "pass": true,
-      "detail": "Mozilla/5.0 (Windows NT 10.0; Win64; x64"
+      "detail": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT"
     },
     {
       "name": "navigator.platform == Win32",
@@ -342,6 +579,11 @@
       "detail": "10.0.0"
     },
     {
+      "name": "UA-CH architecture == x86 (Win)",
+      "pass": true,
+      "detail": "x86"
+    },
+    {
       "name": "Canvas toDataURL == toBlob",
       "pass": true,
       "detail": "5a53209e == 5a53209e"
@@ -367,9 +609,9 @@
       "detail": "WebKit WebGL"
     },
     {
-      "name": "WebGL unmasked 是 Intel",
+      "name": "WebGL unmasked 是 Intel D3D11",
       "pass": true,
-      "detail": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direc"
+      "detail": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11"
     },
     {
       "name": "WebRTC strict 无私网 IP 泄漏",
@@ -377,14 +619,24 @@
       "detail": "priv=0 n=1"
     },
     {
-      "name": "doNotTrack == 1",
+      "name": "deviceMemory W3C 封顶 (16->8 GB)",
       "pass": true,
-      "detail": "1"
+      "detail": "8"
     },
     {
-      "name": "colorDepth 合法 (24/30)",
+      "name": "maxTouchPoints 桌面默认 == 0",
       "pass": true,
-      "detail": "30"
+      "detail": "0"
+    },
+    {
+      "name": "doNotTrack 原生 == null",
+      "pass": true,
+      "detail": "None"
+    },
+    {
+      "name": "colorDepth == 24",
+      "pass": true,
+      "detail": "24"
     },
     {
       "name": "DPR == 2",
@@ -392,7 +644,62 @@
       "detail": "2"
     },
     {
+      "name": "WIN WebWorker 主副线程一致",
+      "pass": true,
+      "detail": "OK"
+    },
+    {
+      "name": "MAC UA 含 Macintosh & platform==MacIntel",
+      "pass": true,
+      "detail": "MacIntel"
+    },
+    {
+      "name": "MAC UA-CH platform==macOS & ver==14.5.0",
+      "pass": true,
+      "detail": "macOS / 14.5.0"
+    },
+    {
+      "name": "MAC Apple Silicon UA-CH architecture==arm",
+      "pass": true,
+      "detail": "arm"
+    },
+    {
+      "name": "MAC WebGL Apple Metal & WebGPU apple",
+      "pass": true,
+      "detail": "ANGLE (Apple, ANGLE Metal Renderer: Apple  | gpu=apple"
+    },
+    {
+      "name": "MAC WebWorker 主副线程一致",
+      "pass": true,
+      "detail": "OK"
+    },
+    {
+      "name": "LNX UA 含 Linux x86_64 & platform==Linux x86_64",
+      "pass": true,
+      "detail": "Linux x86_64"
+    },
+    {
+      "name": "LNX UA-CH platform==Linux & ver=='' & arch==x86",
+      "pass": true,
+      "detail": "Linux / '' / x86"
+    },
+    {
+      "name": "LNX WebGL Mesa Intel OpenGL",
+      "pass": true,
+      "detail": "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL "
+    },
+    {
+      "name": "LNX WebWorker 主副线程一致",
+      "pass": true,
+      "detail": "OK"
+    },
+    {
       "name": "canvas 跨实例 3 Seed 独立性",
+      "pass": true,
+      "detail": "3/3 唯一"
+    },
+    {
+      "name": "audio 跨实例 3 Seed 独立性",
       "pass": true,
       "detail": "3/3 唯一"
     },
@@ -403,16 +710,6 @@
     },
     {
       "name": "storage 跨实例 3 Seed 独立性",
-      "pass": true,
-      "detail": "3/3 唯一"
-    },
-    {
-      "name": "webrtc 跨实例 3 Seed 独立性",
-      "pass": true,
-      "detail": "3/3 唯一"
-    },
-    {
-      "name": "audio 跨实例 3 Seed 独立性",
       "pass": true,
       "detail": "3/3 唯一"
     }

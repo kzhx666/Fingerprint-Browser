@@ -280,6 +280,13 @@
                                         <MenuItem Header="内核完整性自检" Click="MenuKernelCheck_Click"/>
                                         <MenuItem Header="健康巡检与评分" Click="MenuHealthScore_Click"/>
                                         <Separator/>
+                                        <MenuItem Header="Cookie 导入 / 注入…" Click="MenuCookieManager_Click"/>
+                                        <MenuItem Header="细粒度存储清理…" Click="MenuStorageClean_Click"/>
+                                        <MenuItem Header="账号资产与 2FA 验证码…" Click="MenuAccounts2FA_Click"/>
+                                        <MenuItem Header="注入隐蔽脚本 (Userscripts)" Click="MenuUserscripts_Click"/>
+                                        <MenuItem Header="轻量 RPA / 拟人化输入…" Click="MenuSimpleRpa_Click"/>
+                                        <MenuItem Header="本地保险箱 (主密码解锁/加密)…" Click="MenuVault_Click"/>
+                                        <Separator/>
                                         <MenuItem Header="一键备份…" Click="MenuBackupOne_Click"/>
                                         <MenuItem Header="一键还原…" Click="MenuRestoreOne_Click"/>
                                         <MenuItem Header="创建快照" Click="MenuSnapshot_Click"/>
@@ -480,6 +487,8 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                                     <TextBox x:Name="TxtApiToken" Width="400" IsReadOnly="True" Style="{StaticResource Input}"/>
                                     <Button Content="📋 复制令牌" Style="{StaticResource BtnPrimary}" Margin="8,0,0,0" Click="BtnCopyToken_Click"/>
+                                    <Button Content="📜 打开隐蔽脚本目录" Style="{StaticResource Btn}" Margin="8,0,0,0" Click="BtnOpenScriptsDir_Click"/>
+                                    <Button Content="🔐 本地保险箱" Style="{StaticResource Btn}" Margin="8,0,0,0" Click="MenuVault_Click"/>
                                 </StackPanel>
                             </StackPanel>
                         </Border>

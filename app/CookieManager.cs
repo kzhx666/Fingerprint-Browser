@@ -166,4 +166,83 @@ public static class CookieManager
             return (false, 0, "CDP 注入异常: " + (e.InnerException?.Message ?? e.Message));
         }
     }
+
+    /// <summary>通过 CDP Network.getAllCookies 从运行中实例实时导出全部 Cookie。</summary>
+    public static async Task<(bool ok, List<CookieItem> cookies, string error)> ExportViaCdpAsync(int cdpPort)
+    {
+        var list = new List<CookieItem>();
+        try
+        {
+            using var hc = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+            var listJson = await hc.GetStringAsync($"http://127.0.0.1:{cdpPort}/json/list");
+            using var listDoc = JsonDocument.Parse(listJson);
+            string? wsUrl = null;
+            foreach (var el in listDoc.RootElement.EnumerateArray())
+            {
+                if (el.TryGetProperty("type", out var ty) && ty.GetString() == "page" &&
+                    el.TryGetProperty("webSocketDebuggerUrl", out var wsProp))
+                {
+                    wsUrl = wsProp.GetString();
+                    if (!string.IsNullOrEmpty(wsUrl)) break;
+                }
+            }
+            if (string.IsNullOrEmpty(wsUrl))
+                return (false, list, "未连接到 CDP 调试端点（请先启动该实例）");
+
+            using var ws = new System.Net.WebSockets.ClientWebSocket();
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await ws.ConnectAsync(new Uri(wsUrl), cts.Token);
+
+            var req = Encoding.UTF8.GetBytes("{\"id\":1001,\"method\":\"Network.getAllCookies\"}");
+            await ws.SendAsync(new ArraySegment<byte>(req), System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
+
+            var buf = new byte[65536];
+            while (ws.State == System.Net.WebSockets.WebSocketState.Open && !cts.IsCancellationRequested)
+            {
+                using var ms = new MemoryStream();
+                System.Net.WebSockets.WebSocketReceiveResult res;
+                do
+                {
+                    res = await ws.ReceiveAsync(new ArraySegment<byte>(buf), cts.Token);
+                    if (res.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) break;
+                    ms.Write(buf, 0, res.Count);
+                } while (!res.EndOfMessage);
+
+                if (ms.Length == 0) break;
+                var msg = Encoding.UTF8.GetString(ms.ToArray());
+                using var doc = JsonDocument.Parse(msg);
+                if (doc.RootElement.TryGetProperty("id", out var idEl) && idEl.GetInt32() == 1001)
+                {
+                    if (doc.RootElement.TryGetProperty("result", out var resEl) &&
+                        resEl.TryGetProperty("cookies", out var arr) &&
+                        arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var it = new CookieItem
+                            {
+                                name = el.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
+                                value = el.TryGetProperty("value", out var v) ? v.GetString() ?? "" : "",
+                                domain = el.TryGetProperty("domain", out var d) ? d.GetString() ?? "" : "",
+                                path = el.TryGetProperty("path", out var p) ? p.GetString() ?? "/" : "/",
+                                expires = el.TryGetProperty("expires", out var exp) ? exp.GetDouble() : -1,
+                                httpOnly = el.TryGetProperty("httpOnly", out var ho) && ho.GetBoolean(),
+                                secure = el.TryGetProperty("secure", out var sc) && sc.GetBoolean(),
+                                sameSite = el.TryGetProperty("sameSite", out var ss) ? ss.GetString() ?? "Lax" : "Lax",
+                            };
+                            if (!string.IsNullOrEmpty(it.name) && !string.IsNullOrEmpty(it.domain))
+                                list.Add(it);
+                        }
+                    }
+                    break;
+                }
+            }
+            try { await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "done", System.Threading.CancellationToken.None); } catch { }
+            return (true, Deduplicate(list), "");
+        }
+        catch (Exception e)
+        {
+            return (false, list, "CDP 导出异常: " + (e.InnerException?.Message ?? e.Message));
+        }
+    }
 }

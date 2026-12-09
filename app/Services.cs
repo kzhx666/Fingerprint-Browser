@@ -318,8 +318,23 @@ public static class Fingerprint
         return "strict";
     }
 
+    /// <summary>为实例计算稳定的本地 CDP 调试端口（9300-9799），若已配置固定端口则直接使用。</summary>
+    public static int CdpPortFor(string name, Profile? p = null)
+    {
+        if (p is not null && p.cdpPort >= 1024 && p.cdpPort <= 65535)
+            return p.cdpPort;
+        unchecked
+        {
+            uint h = 2166136261u;
+            foreach (char ch in (name ?? ""))
+                h = (h ^ ch) * 16777619u;
+            return 9300 + (int)(h % 500);
+        }
+    }
+
     public static string BuildArgs(string name, Profile p, string chromeExe)
     {
+        var cfg = Store.LoadConfig();
         var a = new List<string>
         {
             $"--user-data-dir=\"{Paths.DataDir(name)}\""
@@ -329,10 +344,20 @@ public static class Fingerprint
         var _disabledFeatures = new List<string>();
         if (!string.IsNullOrEmpty(p.name)) a.Add($"--profile-name=\"{p.name}\"");
 
-        // 侧边栏 "+" 需要能调起管理器的添加框
+        // 侧边栏 "+" 需要能调起管理器的添加框，状态按钮需要自检页与出口摘要
         var mgrPath = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName;
         if (!string.IsNullOrEmpty(mgrPath) && System.IO.File.Exists(mgrPath))
             a.Add($"--kz-manager=\"{mgrPath}\"");
+        var exitSummary = ProxyPrecheck.Display(name);
+        if (!string.IsNullOrEmpty(exitSummary) && exitSummary != "—")
+            a.Add($"--kz-exit-info=\"{exitSummary.Replace("\"", "")}\"");
+        if (File.Exists(Paths.SelfTestHtml))
+            a.Add($"--kz-selftest-url=\"{SelfTestUrl(name, p)}\"");
+
+        if (cfg.enableCdp)
+            a.Add($"--remote-debugging-port={CdpPortFor(name, p)}");
+        if (p.mouseGestures)
+            a.Add("--mouse-gestures");
 
         // 主控浏览器只用来共享数据，不做任何伪装
         bool isMaster = string.Equals(p.role, "master", StringComparison.OrdinalIgnoreCase);
@@ -344,6 +369,15 @@ public static class Fingerprint
                 a.Add($"--fingerprint-platform={p.platform}");
             if (!string.IsNullOrEmpty(p.timezone)) a.Add($"--timezone={p.timezone}");
 
+            // 19/20 全局 UA 画像生效（仅在非 default 时附加）
+            if (!string.IsNullOrEmpty(cfg.uaProfile) &&
+                !string.Equals(cfg.uaProfile, "default", StringComparison.OrdinalIgnoreCase) &&
+                ProductFeatures.UaProfiles.TryGetValue(cfg.uaProfile, out var customUa) &&
+                !string.IsNullOrEmpty(customUa))
+            {
+                a.Add($"--user-agent=\"{customUa}\"");
+            }
+
             if (!string.IsNullOrEmpty(p.lang))
             {
                 var plain = PlainLang(p.lang);
@@ -352,113 +386,86 @@ public static class Fingerprint
                     a.Add($"--accept-lang={plain}");
                     a.Add($"--fingerprint-lang={plain}");
 
-                    // --lang 决定 Chromium 进程 UI 语言，也决定
-                    // Intl.DateTimeFormat/NumberFormat/Collator 的
-                    // resolvedOptions().locale。只改 navigator.languages 不改这里，
-                    // 网站会读到 navigator.language=en-US 但 Intl locale=zh-CN，
-                    // 判定「语言与系统语言不符」扣 10%。
                     var first = plain.Split(',')[0].Trim();
                     if (first.Length > 0) a.Add($"--lang={first}");
                 }
             }
+            bool hasProxyOrNode = !string.IsNullOrEmpty(p.proxy) || !string.IsNullOrEmpty(p.node);
             if (!string.IsNullOrEmpty(p.proxy))
-        {
-            a.Add($"--proxy-server={p.proxy}");
-            // ---- 网络隔离默认策略（对标商业指纹浏览器）----
-            // (1) Chromium 的 SOCKS5 客户端天生把域名交给代理解析
-            //     (net/socket/socks5_client_socket.h:38)，DNS 已在远程。
-            //     但内置的 DoH/Secure DNS 客户端可能绕过代理直连 DNS 服务器，
-            //     配了代理时一律关掉，堵死唯一的 DNS 泄漏通道。
-            _disabledFeatures.Add("DnsOverHttps");
-            _disabledFeatures.Add("AsyncDns");
-            // (2) WebRTC：Preferences 已写 disable_non_proxied_udp(strict)，
-            //     这里再禁本地 UDP 收集作双保险，防止 pref 被覆盖时露网卡。
-            a.Add("--webrtc-ip-handling-policy=disable_non_proxied_udp");
-
-
-
-            // (3) 全域国内通配分流 (Comprehensive China Direct Bypass):
-            // 采用顶级通配规则彻底覆盖所有国内互联网体系 (B站全系/阿里系/腾讯系/百度系/字节系/京东/网易/美团/快手/政企银行及所有.cn域名)
-            // 杜绝海外 SOCKS5 代理出向 ACL 规则拦截国内站点 (0x02)，同时保证国外业务平台 100% 走代理。
-            var rules = new List<string>
             {
-                "*.cn", "*.com.cn", "*.net.cn", "*.org.cn", "*.gov.cn", "*.edu.cn",
-                // B站全系 (主站/游戏 biligame/直播/视频CDN/登录/API)
-                "*bili*", "*hdslb*", "*acgvideo*", "*acg.tv*",
-                // 阿里全系 (淘宝/天猫/支付宝/阿里云/1688/菜鸟/钉钉/高德地图)
-                "*taobao*", "*tmall*", "*alipay*", "*alicdn*", "*aliyun*", "*alibaba*",
-                "*1688*", "*cainiao*", "*ele.me*", "*fliggy*", "*dingtalk*", "*amap*", "*autonavi*",
-                // 腾讯全系 (QQ/微信/腾讯云/财付通/CDN)
-                "*qq.com*", "*gtimg*", "*qpic*", "*qlogo*", "*tencent*", "*wechat*",
-                "*weixin*", "*tenpay*", "*myqcloud*",
-                // 百度全系 (搜索/贴吧/网盘/爱奇艺/地图)
-                "*baidu*", "*bdstatic*", "*baidupcs*", "*hao123*", "*tieba*", "*iqiyi*",
-                // 字节全系 (抖音/今日头条/西瓜视频/飞书/火山/API)
-                "*douyin*", "*bytedance*", "*zijie*", "*toutiao*", "*feishu*", "*pstatp*", "*snssdk*", "*volces*",
-                // 快手全系
-                "*kuaishou*", "*yximgs*", "*gifshow*",
-                // 京东全系
-                "*jd.com*", "*360buy*", "*jdcloud*", "*jcloudcache*",
-                // 网易全系 (邮箱/云音乐/游戏/有道)
-                "*163.com*", "*126.net*", "*netease*", "*youdao*", "*ydstatic*",
-                // 新浪 / 微博
-                "*weibo*", "*sina*",
-                // 知乎
-                "*zhihu*", "*zhimg*",
-                // 小红书
-                "*xiaohongshu*", "*xhscdn*",
-                // 美团 / 大众点评
-                "*meituan*", "*dianping*",
-                // 拼多多
-                "*pinduoduo*", "*yangkeduo*",
-                // 视频 / 媒体 / 门户
-                "*youku*", "*sohu*", "*douyu*", "*huya*", "*mgtv*", "*cctv*", "*ifeng*", "*xinhuanet*", "*people.com*",
-                // 开发者 / 技术社区
-                "*csdn*", "*gitee*", "*cnblogs*", "*oschina*", "*juejin*", "*v2ex*", "*segmentfault*",
-                // 民生 / 银行 / 通信运营商
-                "*12306*", "*chinamobile*", "*10010*", "*189.cn*", "*unionpay*", "*icbc*", "*ccb*", "*boc*", "*abchina*", "*cmbchina*",
-                // 办公 / 协作
-                "*wps*", "*kdocs*",
-                // 本地与回环
-                "<local>", "127.0.0.1", "localhost"
-            };
-
-            // 用户自定义扩展白名单 (D:\KZProfiles\cn_bypass_domains.txt)
-            try
+                a.Add($"--proxy-server={p.proxy}");
+            }
+            if (hasProxyOrNode)
             {
-                var customFile = Path.Combine(Paths.Root, "cn_bypass_domains.txt");
-                if (File.Exists(customFile))
+                // ---- 网络隔离默认策略（对 proxy 与 node 节点均统一生效）----
+                _disabledFeatures.Add("DnsOverHttps");
+                _disabledFeatures.Add("AsyncDns");
+                a.Add("--webrtc-ip-handling-policy=disable_non_proxied_udp");
+
+                // 国内直连分流白名单（受 p.cnBypass 控制；开启 Kill Switch 时强制全走代理不直连）
+                bool useKillSwitch = p.killSwitch || cfg.globalKillSwitch;
+                if (p.cnBypass && !useKillSwitch)
                 {
-                    foreach (var line in File.ReadAllLines(customFile))
+                    var rules = new List<string>
                     {
-                        var rule = line.Trim();
-                        if (rule.Length > 0 && !rule.StartsWith("#") && !rules.Contains(rule))
-                            rules.Add(rule);
+                        "*.cn", "*.com.cn", "*.net.cn", "*.org.cn", "*.gov.cn", "*.edu.cn",
+                        "*bili*", "*hdslb*", "*acgvideo*", "*acg.tv*",
+                        "*taobao*", "*tmall*", "*alipay*", "*alicdn*", "*aliyun*", "*alibaba*",
+                        "*1688*", "*cainiao*", "*ele.me*", "*fliggy*", "*dingtalk*", "*amap*", "*autonavi*",
+                        "*qq.com*", "*gtimg*", "*qpic*", "*qlogo*", "*tencent*", "*wechat*",
+                        "*weixin*", "*tenpay*", "*myqcloud*",
+                        "*baidu*", "*bdstatic*", "*baidupcs*", "*hao123*", "*tieba*", "*iqiyi*",
+                        "*douyin*", "*bytedance*", "*zijie*", "*toutiao*", "*feishu*", "*pstatp*", "*snssdk*", "*volces*",
+                        "*kuaishou*", "*yximgs*", "*gifshow*",
+                        "*jd.com*", "*360buy*", "*jdcloud*", "*jcloudcache*",
+                        "*163.com*", "*126.net*", "*netease*", "*youdao*", "*ydstatic*",
+                        "*weibo*", "*sina*",
+                        "*zhihu*", "*zhimg*",
+                        "*xiaohongshu*", "*xhscdn*",
+                        "*meituan*", "*dianping*",
+                        "*pinduoduo*", "*yangkeduo*",
+                        "*youku*", "*sohu*", "*douyu*", "*huya*", "*mgtv*", "*cctv*", "*ifeng*", "*xinhuanet*", "*people.com*",
+                        "*csdn*", "*gitee*", "*cnblogs*", "*oschina*", "*juejin*", "*v2ex*", "*segmentfault*",
+                        "*12306*", "*chinamobile*", "*10010*", "*189.cn*", "*unionpay*", "*icbc*", "*ccb*", "*boc*", "*abchina*", "*cmbchina*",
+                        "*wps*", "*kdocs*",
+                        "<local>", "127.0.0.1", "localhost"
+                    };
+
+                    try
+                    {
+                        var customFile = Path.Combine(Paths.Root, "cn_bypass_domains.txt");
+                        if (File.Exists(customFile))
+                        {
+                            foreach (var line in File.ReadAllLines(customFile))
+                            {
+                                var rule = line.Trim();
+                                if (rule.Length > 0 && !rule.StartsWith("#") && !rules.Contains(rule))
+                                    rules.Add(rule);
+                            }
+                        }
+                        else
+                        {
+                            File.WriteAllText(customFile,
+                                "# 自定义国内直连分流白名单 (每行一条规则，支持 * 通配符)\n" +
+                                "# 示例:\n" +
+                                "# *mycompany.com*\n" +
+                                "# 10.0.0.0/8\n");
+                        }
                     }
-                }
-                else
-                {
-                    File.WriteAllText(customFile,
-                        "# 自定义国内直连分流白名单 (每行一条规则，支持 * 通配符)\n" +
-                        "# 示例:\n" +
-                        "# *mycompany.com*\n" +
-                        "# 10.0.0.0/8\n");
+                    catch { }
+
+                    var cnBypass = string.Join(";", rules);
+                    a.Add($"--proxy-bypass-list=\"{cnBypass}\"");
                 }
             }
-            catch { }
-
-            var cnBypass = string.Join(";", rules);
-            a.Add($"--proxy-bypass-list=\"{cnBypass}\"");
-
-        }
-
-        // 代理格式校验在 Launcher 里做（写成无效命令行开关 Chromium 会忽略，
-        // 拦不住），这里只保留参数生成。
 
             if (System.Text.RegularExpressions.Regex.IsMatch(p.fp_cores ?? "", @"^\d+$"))
                 a.Add($"--fp-cores={p.fp_cores}");
             if (System.Text.RegularExpressions.Regex.IsMatch(p.fp_memory ?? "", @"^\d+$"))
-                a.Add($"--fp-memory={p.fp_memory}");
+            {
+                var memInt = Math.Min(8, int.Parse(p.fp_memory!));
+                a.Add($"--fp-memory={memInt}");
+            }
             if (System.Text.RegularExpressions.Regex.IsMatch(p.fp_screen ?? "", @"^\d+x\d+$"))
                 a.Add($"--fp-screen={p.fp_screen}");
             if (System.Text.RegularExpressions.Regex.IsMatch(p.fp_dpr ?? "", @"^[\d.]+$"))
@@ -468,6 +475,8 @@ public static class Fingerprint
             if (!string.IsNullOrEmpty(p.fp_audio)) a.Add($"--fp-audio={p.fp_audio}");
             if (!string.IsNullOrEmpty(p.fp_fonts) && p.fp_fonts != "on")
                 a.Add($"--fp-fonts={p.fp_fonts}");
+            if (!string.IsNullOrEmpty(p.fp_dnt)) a.Add($"--fp-dnt={p.fp_dnt}");
+            if (!string.IsNullOrEmpty(p.fp_touch)) a.Add($"--fp-touch={p.fp_touch}");
             if (!string.IsNullOrEmpty(p.geo)) a.Add($"--fp-geo={p.geo}");
         }
 

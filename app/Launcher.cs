@@ -15,6 +15,7 @@ public static class Launcher
         public string Message = "";
         public string Name = "";
         public int NodePort;
+        public int CdpPort;
         public bool GoogleInjected;
         public int Pid;
 
@@ -171,7 +172,18 @@ public static class Launcher
                 }
             }
             ProxyPrecheck.Save(name, pre);
+            // 用最新出口摘要更新 --kz-exit-info 供浏览器侧边栏实时展示
+            if (!string.IsNullOrEmpty(pre.Ip))
+            {
+                var freshInfo = $"{pre.Country} {pre.Ip}".Trim().Replace("\"", "");
+                args = System.Text.RegularExpressions.Regex.Replace(
+                    args, @"--kz-exit-info=""[^""]*""", "");
+                args += $" --kz-exit-info=\"{freshInfo}\"";
+            }
         }
+
+        if (cfg.enableCdp)
+            r.CdpPort = Fingerprint.CdpPortFor(name, p);
 
                 // 14. 扩展插件批量加载
         var extArg = ExtensionManager.BuildLoadArg(p.extensionIds);

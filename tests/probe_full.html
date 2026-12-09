@@ -73,6 +73,23 @@ function h(s){var x=0;for(var i=0;i<s.length;i++){x=((x<<5)-x+s.charCodeAt(i))|0
  try{o.geo=await new Promise(function(r){navigator.geolocation.getCurrentPosition(
    function(p){r({lat:p.coords.latitude,lon:p.coords.longitude})},
    function(e){r('ERR '+e.message)},{timeout:3000})})}catch(e){o.geo='ERR'}
+ // --- DedicatedWorker consistency check ---
+ try{
+   var wCode="self.onmessage=function(){postMessage({ua:navigator.userAgent,platform:navigator.platform,cores:navigator.hardwareConcurrency,mem:navigator.deviceMemory,langs:(navigator.languages||[]).join(','),tz:Intl.DateTimeFormat().resolvedOptions().timeZone});};";
+   var wBlob=new Blob([wCode],{type:'application/javascript'});
+   var wUrl=URL.createObjectURL(wBlob);
+   var wk=new Worker(wUrl);
+   o.worker=await new Promise(function(res){
+     var tm=setTimeout(function(){try{wk.terminate()}catch(e){};res({err:'timeout'})},2500);
+     wk.onmessage=function(ev){clearTimeout(tm);wk.terminate();URL.revokeObjectURL(wUrl);
+       var d=ev.data||{};
+       d.match=(d.ua===o.ua && d.platform===o.platform && d.cores===o.hw.cores && d.mem===o.hw.mem && d.langs===o.langs);
+       res(d);
+     };
+     wk.onerror=function(err){clearTimeout(tm);res({err:String(err.message||err)})};
+     wk.postMessage(1);
+   });
+ }catch(e){o.worker={err:String(e)}}
  document.getElementById('out').textContent=JSON.stringify(o,null,1);
  document.title='DONE';
 })();

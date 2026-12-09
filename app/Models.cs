@@ -33,6 +33,8 @@ public sealed class Profile
     public string fp_webgl { get; set; } = "";
     public string fp_audio { get; set; } = "";
     public string fp_fonts { get; set; } = "";
+    public string fp_dnt { get; set; } = "";
+    public string fp_touch { get; set; } = "";
 
     public string node { get; set; } = "";
     public string webrtc { get; set; } = "";
@@ -43,6 +45,12 @@ public sealed class Profile
     public string tags { get; set; } = "";
     /// <summary>9. 网络断线熔断器：代理不可用时绝对阻断所有流量，严禁回退直连。</summary>
     public bool killSwitch { get; set; } = false;
+    /// <summary>是否启用国内直连分流白名单（关闭 Kill Switch 时生效）。</summary>
+    public bool cnBypass { get; set; } = true;
+    /// <summary>实例固定 CDP 端口（0 = 自动按实例名派生 9300-9799）。</summary>
+    public int cdpPort { get; set; } = 0;
+    /// <summary>是否启用内核右键鼠标手势。</summary>
+    public bool mouseGestures { get; set; } = true;
 
     /// <summary>12. 绑定的多平台账号资料。</summary>
     public List<AccountEntry> accounts { get; set; } = new();
@@ -64,8 +72,8 @@ public sealed class Profile
         lang = lang, proxy = proxy, rows = rows, extra = extra, enabled = enabled,
         fp_cores = fp_cores, fp_memory = fp_memory, fp_screen = fp_screen,
         fp_dpr = fp_dpr, fp_canvas = fp_canvas, fp_webgl = fp_webgl,
-        fp_audio = fp_audio, fp_fonts = fp_fonts, node = node,
-        webrtc = webrtc, sidebar = sidebar, geo = geo, region = region, tags = tags, icon = icon, killSwitch = killSwitch, accounts = accounts.Select(x => x.Clone()).ToList(), defaultAccountUrl = defaultAccountUrl, extensionIds = new List<string>(extensionIds),
+        fp_audio = fp_audio, fp_fonts = fp_fonts, fp_dnt = fp_dnt, fp_touch = fp_touch, node = node,
+        webrtc = webrtc, sidebar = sidebar, geo = geo, region = region, tags = tags, icon = icon, killSwitch = killSwitch, cnBypass = cnBypass, cdpPort = cdpPort, mouseGestures = mouseGestures, accounts = accounts.Select(x => x.Clone()).ToList(), defaultAccountUrl = defaultAccountUrl, extensionIds = new List<string>(extensionIds),
         extraFields = extraFields
     };
 }
@@ -143,6 +151,8 @@ public sealed class AppConfig
     public bool perInstanceDns { get; set; } = false;
     /// <summary>9. 全局断线熔断器：任何代理异常严禁直连裸奔。</summary>
     public bool globalKillSwitch { get; set; } = false;
+    /// <summary>启动实例时自动分配本地 CDP 端口，用于同步器/Cookie注入/RPA/脚本注入。</summary>
+    public bool enableCdp { get; set; } = true;
 
     /// <summary>
     /// 外部链接的安全路由目标实例（--route-url）。

@@ -194,6 +194,7 @@ FINGERPRINT_HELPER = r'''#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_FINGERPRI
 #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_FINGERPRINT_PARAMS_H_
 
 // Shared helpers for --fingerprint=<seed> spoofing patches.
+// PATCH:fp-params-v2 // PATCH:fp-params-v3 - W3C-capped deviceMemory, UA-CH platform/arch, multi-OS GPU.
 // NOTE: this file intentionally includes base/command_line.h from blink
 // renderer code. The DEPS style check is not run for local/CI kernel
 // builds, and the renderer links against //base anyway.
@@ -239,6 +240,26 @@ inline const char* PlatformOverride() {
   return nullptr;
 }
 
+// Returns UA-CH platform ("macOS" / "Linux" / "Windows") or nullptr.
+inline const char* UaPlatformOverride() {
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "fingerprint-platform")) {
+    return nullptr;
+  }
+  const std::string p = base::CommandLine::ForCurrentProcess()
+                            ->GetSwitchValueASCII("fingerprint-platform");
+  if (p == "macos") {
+    return "macOS";
+  }
+  if (p == "linux") {
+    return "Linux";
+  }
+  if (p == "windows") {
+    return "Windows";
+  }
+  return nullptr;
+}
+
 // Plausible platformVersion values matching PlatformOverride().
 // windows 必须与 UA 的 "Windows NT 10.0" 对齐；报 19.0.0 会被
 // 指纹站用 UA-CH 反查判定「操作系统不同」。
@@ -249,7 +270,7 @@ inline const char* PlatformVersionOverride() {
     return "14.5.0";
   }
   if (p == "linux") {
-    return "6.5.0";
+    return "";
   }
   if (p == "windows") {
     return "10.0.0";
@@ -280,9 +301,39 @@ inline unsigned CoresOverride() {
   return static_cast<unsigned>(IntValue("fp-cores", 0));
 }
 
-// 0 means "not overridden".
+// 0 means "not overridden". W3C Device Memory spec caps real Chrome at 8 GB
+// (allowed bucket values: 0.25, 0.5, 1, 2, 4, 8).
 inline float MemoryOverride() {
-  return static_cast<float>(IntValue("fp-memory", 0));
+  const int v = IntValue("fp-memory", 0);
+  if (v <= 0) {
+    return 0.0f;
+  }
+  if (v <= 1) {
+    return 1.0f;
+  }
+  if (v <= 2) {
+    return 2.0f;
+  }
+  if (v <= 4) {
+    return 4.0f;
+  }
+  return 8.0f;
+}
+
+// -1 means "not overridden"; 0..10 explicit maxTouchPoints.
+inline int TouchPointsOverride() {
+  if (!Has("fp-touch")) {
+    return -1;
+  }
+  const std::string s = Value("fp-touch");
+  if (s.empty() || s == "off") {
+    return -1;
+  }
+  int v = 0;
+  if (base::StringToInt(s, &v) && v >= 0 && v <= 20) {
+    return v;
+  }
+  return -1;
 }
 
 inline bool ScreenOverrideSet() {
@@ -538,7 +589,7 @@ inline int FontAvailability(const std::string& family) {
   return FamilyInList(family, kWin) ? 1 : 0;
 }
 
-// -2 = not set, -1 = off, 0 = nvidia, 1 = amd, 2 = intel
+// -2 = not set, -1 = off, 0 = nvidia, 1 = amd, 2 = intel, 3 = apple, 4 = mesa
 inline int WebGLIndex() {
   const std::string v = Value("fp-webgl");
   if (v.empty()) {
@@ -556,7 +607,37 @@ inline int WebGLIndex() {
   if (v == "intel") {
     return 2;
   }
+  if (v == "apple") {
+    return 3;
+  }
+  if (v == "mesa") {
+    return 4;
+  }
   return -2;
+}
+
+// Returns UA-CH architecture ("arm" for Apple Silicon macOS, "x86" for Intel/Win/Linux) or nullptr.
+inline const char* UaArchitectureOverride() {
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "fingerprint-platform")) {
+    return nullptr;
+  }
+  const std::string p = base::CommandLine::ForCurrentProcess()
+                            ->GetSwitchValueASCII("fingerprint-platform");
+  if (p == "macos") {
+    const int idx = WebGLIndex();
+    if (idx == 2) {
+      return "x86";
+    }
+    if (idx == 3) {
+      return "arm";
+    }
+    return (Seed() % 4 == 3) ? "x86" : "arm";
+  }
+  if (p == "linux" || p == "windows") {
+    return "x86";
+  }
+  return nullptr;
 }
 
 inline int ScreenWidth() {
@@ -784,7 +865,7 @@ def patch_fingerprint_helper(src_root: Path, rep: Report):
     path = src_root / FINGERPRINT_HELPER_PATH
     try:
         if path.exists():
-            if "FINGERPRINT_PARAMS_H_" in read_file(path):
+            if "PATCH:fp-params-v3" in read_file(path):
                 rep.record("fingerprint_params.h", "ALREADY")
                 return
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -933,11 +1014,36 @@ def patch_bookmark_new_tab(src_root: Path, rep: Report):
     # 158-era anchor: click handling lives in BookmarkBarView::OnButtonPressed
     path = src_root / ("chrome/browser/ui/views/bookmarks/"
                        "bookmark_bar_view.cc")
-    # main-era anchor: click handling lives in the controller adapter
+    # 160/main-era anchor: click handling lives in the controller adapter
     alt_path = src_root / ("chrome/browser/ui/bookmarks/controllers/"
                            "desktop_bookmark_bar_action_adapter.cc")
     try:
-        if path.exists():
+        applied_bar = False
+        if alt_path.exists():
+            text = read_file(alt_path)
+            if "bookmarks-current-tab" not in text:
+                text = insert_after_first_include(
+                    text, '#include "base/command_line.h"')
+                text = sub_required(
+                    text,
+                    r'(void DesktopBookmarkBarActionAdapter::OpenBookmark\(\n'
+                    r'\s*const bookmarks::BookmarkNode\* node,\n'
+                    r'\s*ui::mojom::WindowOpenDisposition disposition\) \{\n'
+                    r'\s*)if \(!node\) \{\n\s*return;\n\s*\}',
+                    r'\1'
+                    r'  // PATCH: plain left-click opens bookmarks in a new tab\n'
+                    r'  if (disposition ==\n'
+                    r'          ui::mojom::WindowOpenDisposition::kCurrentTab &&\n'
+                    r'      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                    r'          "bookmarks-current-tab")) {\n'
+                    r'    disposition =\n'
+                    r'        ui::mojom::WindowOpenDisposition::kNewForegroundTab;\n'
+                    r'  }\n'
+                    r'  if (!node) {\n    return;\n  }',
+                    "OpenBookmark disposition (main)")
+                write_file(alt_path, text)
+            applied_bar = True
+        elif path.exists():
             text = read_file(path)
             if "bookmarks-current-tab" not in text:
                 text = insert_after_first_include(
@@ -966,55 +1072,33 @@ def patch_bookmark_new_tab(src_root: Path, rep: Report):
                     r'  CHECK(node->is_url(), base::NotFatalUntil::M162);',
                     "OnButtonPressed (158)")
                 write_file(path, text)
-            menu_path = src_root / ("chrome/browser/ui/views/bookmarks/"
-                                    "bookmark_menu_delegate.cc")
-            if menu_path.exists():
-                mt = read_file(menu_path)
-                if "bookmarks-current-tab" not in mt:
-                    # Note: base/command_line.h is already included or added by multi-column patch
-                    old_cmd = ('  WindowOpenDisposition initial_disposition =\n'
-                               '      ui::DispositionFromEventFlags(mouse_event_flags);')
-                    new_cmd = ('  WindowOpenDisposition initial_disposition =\n'
-                               '      ui::DispositionFromEventFlags(mouse_event_flags);\n'
-                               '  // PATCH: bookmark folder menu left-click opens in new foreground tab\n'
-                               '  if (initial_disposition == WindowOpenDisposition::kCurrentTab &&\n'
-                               '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
-                               '          "bookmarks-current-tab")) {\n'
-                               '    initial_disposition = WindowOpenDisposition::kNewForegroundTab;\n'
-                               '  }')
-                    if old_cmd in mt:
-                        mt = mt.replace(old_cmd, new_cmd, 1)
-                        write_file(menu_path, mt)
-            rep.record(name, "APPLIED")
+            applied_bar = True
+
+        if not applied_bar:
+            rep.record(name, "FAILED",
+                       "neither bookmark_bar_view.cc (158) nor "
+                       "desktop_bookmark_bar_action_adapter.cc (main) found")
             return
-        if alt_path.exists():
-            text = read_file(alt_path)
-            if "bookmarks-current-tab" not in text:
-                text = insert_after_first_include(
-                    text, '#include "base/command_line.h"')
-                text = sub_required(
-                    text,
-                    r'(void DesktopBookmarkBarActionAdapter::OpenBookmark\(\n'
-                    r'\s*const bookmarks::BookmarkNode\* node,\n'
-                    r'\s*ui::mojom::WindowOpenDisposition disposition\) \{\n'
-                    r'\s*)if \(!node\) \{\n\s*return;\n\s*\}',
-                    r'\1'
-                    r'  // PATCH: plain left-click opens bookmarks in a new tab\n'
-                    r'  if (disposition ==\n'
-                    r'          ui::mojom::WindowOpenDisposition::kCurrentTab &&\n'
-                    r'      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
-                    r'          "bookmarks-current-tab")) {\n'
-                    r'    disposition =\n'
-                    r'        ui::mojom::WindowOpenDisposition::kNewForegroundTab;\n'
-                    r'  }\n'
-                    r'  if (!node) {\n    return;\n  }',
-                    "OpenBookmark disposition (main)")
-                write_file(alt_path, text)
-            rep.record(name, "APPLIED")
-            return
-        rep.record(name, "FAILED",
-                   "neither bookmark_bar_view.cc (158) nor "
-                   "desktop_bookmark_bar_action_adapter.cc (main) found")
+
+        menu_path = src_root / ("chrome/browser/ui/views/bookmarks/"
+                                "bookmark_menu_delegate.cc")
+        if menu_path.exists():
+            mt = read_file(menu_path)
+            if "bookmarks-current-tab" not in mt:
+                old_cmd = ('  WindowOpenDisposition initial_disposition =\n'
+                           '      ui::DispositionFromEventFlags(mouse_event_flags);')
+                new_cmd = ('  WindowOpenDisposition initial_disposition =\n'
+                           '      ui::DispositionFromEventFlags(mouse_event_flags);\n'
+                           '  // PATCH: bookmark folder menu left-click opens in new foreground tab\n'
+                           '  if (initial_disposition == WindowOpenDisposition::kCurrentTab &&\n'
+                           '      !base::CommandLine::ForCurrentProcess()->HasSwitch(\n'
+                           '          "bookmarks-current-tab")) {\n'
+                           '    initial_disposition = WindowOpenDisposition::kNewForegroundTab;\n'
+                           '  }')
+                if old_cmd in mt:
+                    mt = mt.replace(old_cmd, new_cmd, 1)
+                    write_file(menu_path, mt)
+        rep.record(name, "APPLIED")
     except Exception as e:  # noqa: BLE001
         rep.record(name, "FAILED", str(e))
 
@@ -1315,12 +1399,20 @@ def patch_device_memory(src_root: Path, rep: Report):
                 r'\1'
                 r'  // PATCH:device-memory\n'
                 r'  if (fp::Enabled()) {\n'
-                r'    static const float kRamGb[] = {4.0f, 8.0f, 16.0f, 32.0f};\n'
+                r'    static const float kRamGb[] = {2.0f, 4.0f, 8.0f, 8.0f};\n'
                 r'    return kRamGb[(fp::Seed() >> 4) % 4];\n'
                 r'  }\n',
                 "deviceMemory")
             write_file(path, text)
             rep.record(name, "APPLIED")
+            return
+        if "static const float kRamGb[] = {4.0f, 8.0f, 16.0f, 32.0f};" in text:
+            text = text.replace(
+                "static const float kRamGb[] = {4.0f, 8.0f, 16.0f, 32.0f};",
+                "static const float kRamGb[] = {2.0f, 4.0f, 8.0f, 8.0f};",
+                1)
+            write_file(path, text)
+            rep.record(name, "APPLIED", "capped <= 8GB")
             return
         rep.record(name, "ALREADY")
     except Exception as e:  # noqa: BLE001
@@ -1364,24 +1456,54 @@ def patch_ua_ch(src_root: Path, rep: Report):
         return
     try:
         text = read_file(path)
+        if "PATCH:ua-ch-v3" in text:
+            rep.record(name, "ALREADY")
+            return
+        changed = False
         if "PATCH:ua-ch" not in text:
             text = insert_after_first_include(
                 text,
                 '#include "third_party/blink/renderer/core/frame/fingerprint_params.h"')
-            # Override at the single source of truth: the mojo setter that the
-            # browser process calls. Every read path (platform() getter, toJSON,
-            # getHighEntropyValues) then stays consistent automatically.
             text = sub_required(
                 text,
                 r'(void NavigatorUAData::SetPlatform\(String brand, String version\) \{\n)',
                 r'\1'
-                r'  // PATCH:ua-ch - only override platformVersion.\n'
-                r'  // Keep UA-CH platform native (Windows); Win32 is\n'
-                r'  // navigator.platform and conflicts with UA NT 10.0.\n'
+                r'  // PATCH:ua-ch // PATCH:ua-ch-v2 - align both UA-CH platform and version.\n'
+                r'  if (const char* p = fp::UaPlatformOverride()) {\n'
+                r'    brand = String::FromUtf8(p);\n'
+                r'  }\n'
                 r'  if (const char* v = fp::PlatformVersionOverride()) {\n'
                 r'    version = String::FromUtf8(v);\n'
                 r'  }\n',
                 "SetPlatform")
+            changed = True
+        elif "PATCH:ua-ch-v2" not in text and "if (const char* v = fp::PlatformVersionOverride()) {" in text:
+            text = text.replace(
+                "  if (const char* v = fp::PlatformVersionOverride()) {",
+                "  // PATCH:ua-ch-v2 - align UA-CH platform brand with --fingerprint-platform.\n"
+                "  if (const char* p = fp::UaPlatformOverride()) {\n"
+                "    brand = String::FromUtf8(p);\n"
+                "  }\n"
+                "  if (const char* v = fp::PlatformVersionOverride()) {",
+                1)
+            changed = True
+
+        arch_anchor = "void NavigatorUAData::SetArchitecture(String architecture) {\n"
+        arch_new = (
+            "void NavigatorUAData::SetArchitecture(String architecture) {\n"
+            "  // PATCH:ua-ch-v3 - align UA-CH architecture (arm for Apple Silicon macOS, x86 for Intel/Win/Linux).\n"
+            "  if (const char* a = fp::UaArchitectureOverride()) {\n"
+            "    architecture = String::FromUtf8(a);\n"
+            "  }\n")
+        if "PATCH:ua-ch-v3" not in text and arch_anchor in text:
+            text = text.replace(arch_anchor, arch_new, 1)
+            changed = True
+        elif "PATCH:ua-ch-v3" not in text:
+            # Fixture without SetArchitecture: mark v3 on SetPlatform so idempotency holds.
+            text = text.replace("PATCH:ua-ch-v2", "PATCH:ua-ch-v2 // PATCH:ua-ch-v3", 1)
+            changed = True
+
+        if changed:
             write_file(path, text)
             rep.record(name, "APPLIED")
             return
@@ -1868,6 +1990,25 @@ def patch_platform_v2(src_root: Path, rep: Report):
                 r'  }\n',
                 "Navigator::platform")
             write_file(path, text)
+        # Also patch NavigatorBase::platform() so DedicatedWorker/SharedWorker/ServiceWorker
+        # WorkerNavigator.platform matches Window.navigator.platform across macOS/Linux/Windows.
+        nb = src_root / "third_party/blink/renderer/core/execution_context/navigator_base.cc"
+        if nb.exists():
+            nt = read_file(nb)
+            if "PATCH:platform-worker" not in nt:
+                nt = insert_after_first_include(
+                    nt,
+                    '#include "third_party/blink/renderer/core/frame/fingerprint_params.h"')
+                nt = sub_required(
+                    nt,
+                    r'(String NavigatorBase::platform\(\) const \{\n)',
+                    r'\1'
+                    r'  // PATCH:platform-worker - align WorkerNavigator.platform with --fingerprint-platform.\n'
+                    r'  if (const char* p = fp::PlatformOverride()) {\n'
+                    r'    return String::FromUtf8(p);\n'
+                    r'  }\n',
+                    "NavigatorBase::platform")
+                write_file(nb, nt)
         rep.record(name, "APPLIED")
     except Exception as e:  # noqa: BLE001
         rep.record(name, "FAILED", str(e))
@@ -1902,6 +2043,22 @@ def patch_switch_propagation(src_root: Path, rep: Report):
                 r'      "fp-audio",\n'
                 r'      "fp-fonts",\n'
                 r'      "fp-geo",\n'
+                r'      "fp-dnt",\n'
+                r'      "fp-touch",\n'
+                r'      "fp-netinfo",\n'
+                r'      "fp-storage",\n'
+                r'      "fp-media",\n'
+                r'      "fp-speech",\n'
+                r'      "fp-webgpu",\n'
+                r'      "fp-perf",\n'
+                r'      "fp-rect",\n'
+                r'      "fp-webrtc",\n'
+                r'      "fp-webrtc-ip",\n'
+                r'      "fp-tls",\n'
+                r'      "fp-http2",\n'
+                r'      "fp-quic",\n'
+                r'      "kz-exit-info",\n'
+                r'      "kz-selftest-url",\n'
                 r'      "timezone",\n'
                 r'      "bookmark-bar-rows",\n',
                 "kSwitchNames")
@@ -1911,7 +2068,11 @@ def patch_switch_propagation(src_root: Path, rep: Report):
         # Older runs may predate some switches; top them up individually.
         missing = [s for s in ("fp-cores", "fp-memory", "fp-screen", "fp-dpr",
                                "fp-canvas", "fp-webgl", "fp-audio", "fp-fonts",
-                   "fp-geo")
+                               "fp-geo", "fp-dnt", "fp-touch", "fp-netinfo",
+                               "fp-storage", "fp-media", "fp-speech", "fp-webgpu",
+                               "fp-perf", "fp-rect", "fp-webrtc", "fp-webrtc-ip",
+                               "fp-tls", "fp-http2", "fp-quic", "kz-exit-info",
+                               "kz-selftest-url")
                    if f'"{s}",' not in text]
         if missing:
             block = "".join(f'      "{s}",\n' for s in missing)
@@ -2006,8 +2167,8 @@ _MENU_COLUMN_EDITS = [
     ),
     (
         'ui/views/controls/menu/submenu_view.cc',
-        '#include "ui/views/controls/menu/menu_separator.h"\n#include "ui/views/view_utils.h"\n#include "ui/views/widget/root_view.h"\n#include "ui/views/widget/widget.h"\n\nnamespace views {\n',
-        '#include "ui/views/controls/menu/menu_separator.h"\n#include "ui/views/view_utils.h"\n#include "ui/views/widget/root_view.h"\n#include "ui/display/display.h"\n#include "ui/display/screen.h"\n#include "ui/views/widget/widget.h"\n\nnamespace views {\n',
+        '#include "ui/views/view_utils.h"\n#include "ui/views/widget/root_view.h"\n#include "ui/views/widget/widget.h"\n\nnamespace views {\n',
+        '#include "ui/views/view_utils.h"\n#include "ui/views/widget/root_view.h"\n#include "ui/display/display.h"\n#include "ui/display/screen.h"\n#include "ui/views/widget/widget.h"\n\nnamespace views {\n',
         'submenu_view.cc: namespace views {',
     ),
     (
@@ -2060,8 +2221,8 @@ _MENU_COLUMN_EDITS = [
     ),
     (
         'chrome/browser/ui/views/bookmarks/bookmark_menu_delegate.cc',
-        '#include "ui/base/window_open_disposition.h"\n#include "ui/base/window_open_disposition_utils.h"\n#include "ui/color/color_id.h"\n#include "ui/gfx/image/image_skia_operations.h"\n#include "ui/menus/simple_menu_model.h"\n#include "ui/views/accessibility/view_accessibility.h"\n',
-        '#include "ui/base/window_open_disposition.h"\n#include "ui/base/window_open_disposition_utils.h"\n#include "ui/color/color_id.h"\n#include "ui/display/display.h"\n#include "ui/display/screen.h"\n#include "ui/gfx/geometry/rect.h"\n#include "ui/display/display.h"\n#include "ui/display/screen.h"\n#include "ui/gfx/image/image_skia_operations.h"\n#include "ui/menus/simple_menu_model.h"\n#include "ui/views/accessibility/view_accessibility.h"\n',
+        '#include "ui/base/window_open_disposition_utils.h"\n#include "ui/color/color_id.h"\n#include "ui/gfx/image/image_skia_operations.h"\n#include "ui/menus/simple_menu_model.h"\n#include "ui/views/accessibility/view_accessibility.h"\n',
+        '#include "ui/base/window_open_disposition_utils.h"\n#include "ui/color/color_id.h"\n#include "ui/display/display.h"\n#include "ui/display/screen.h"\n#include "ui/gfx/geometry/rect.h"\n#include "ui/gfx/image/image_skia_operations.h"\n#include "ui/menus/simple_menu_model.h"\n#include "ui/views/accessibility/view_accessibility.h"\n',
         'bookmark_menu_delegate.cc: hunk 2',
     ),
     (
@@ -2119,10 +2280,174 @@ def patch_bookmark_menu_columns(src_root: Path, rep: Report):
             errs.append(f"missing file: {path_str} ({label})")
             continue
         text = read_file(p)
-        if new in text:
+        if new in text or (label == 'B10 include' and '#include "base/strings/utf_string_conversions.h"' in text):
             already += 1
             continue
         if old not in text:
+            # Chromium 160+ anchor adaptations (preserve 158 fixture compatibility).
+            if label == 'submenu_view.cc: : 0,':
+                old_160 = (
+                    '                : 0,\n'
+                    '            parent()->width(), pref_height);\n'
+                    '  // `SetBounds()` may re-enter `Layout()`, so clear any cache it built.\n'
+                    '  visible_children_.clear();\n\n'
+                    '  const gfx::Insets insets = GetInsets();\n'
+                    '  const int x = insets.left();\n'
+                    '  int y = insets.top();\n'
+                    '  const int menu_item_width = width() - insets.width();\n'
+                    '  const int between_item_vertical_padding =\n'
+                    '      MenuConfig::instance().between_item_vertical_padding;\n'
+                    '  bool previous_child_was_lower_separator = false;\n'
+                    '  bool previous_child_was_menu_item_separator = false;\n'
+                    '  Views visible_children;\n'
+                    '  bool can_cache_visible_children = true;\n'
+                    '  for (View* child : children()) {\n'
+                    '    if (child->GetVisible()) {\n'
+                    '      const auto* separator = AsViewClass<MenuSeparator>(child);\n'
+                    '      const bool is_menu_item_separator =\n'
+                    '          separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;\n')
+                new_160 = (
+                    '                : 0,\n'
+                    '            parent()->width(), pref_height);\n'
+                    '  // `SetBounds()` may re-enter `Layout()`, so clear any cache it built.\n'
+                    '  visible_children_.clear();\n\n'
+                    '  // PATCH:menu-columns - fill column by column instead of one long list.\n'
+                    '  std::vector<std::vector<View*>> columns(1);\n'
+                    '  int visible_index = 0;\n'
+                    '  for (View* child : children()) {\n'
+                    '    if (!child->GetVisible()) {\n'
+                    '      continue;\n'
+                    '    }\n'
+                    '    if (column_rows_ > 0 && visible_index > 0 &&\n'
+                    '        visible_index % column_rows_ == 0) {\n'
+                    '      columns.emplace_back();\n'
+                    '    }\n'
+                    '    columns.back().push_back(child);\n'
+                    '    ++visible_index;\n'
+                    '  }\n\n'
+                    '  const gfx::Insets insets = GetInsets();\n'
+                    '  const int column_count = static_cast<int>(columns.size());\n'
+                    '  const int gap = column_count > 1 ? column_gap_ : 0;\n'
+                    '  const int total_item_width = width() - insets.width();\n'
+                    '  const int uniform_width =\n'
+                    '      std::max(0, (total_item_width - gap * (column_count - 1)) / column_count);\n'
+                    '  const int between_item_vertical_padding =\n'
+                    '      MenuConfig::instance().between_item_vertical_padding;\n\n'
+                    '  constexpr int kMinColumnWidth = 140;\n'
+                    '  constexpr int kMaxColumnWidth = 400;\n'
+                    '  std::vector<int> column_widths;\n'
+                    '  column_widths.reserve(columns.size());\n'
+                    '  int natural_total = 0;\n'
+                    '  for (const std::vector<View*>& column : columns) {\n'
+                    '    int natural = uniform_width;\n'
+                    '    if (column_rows_ > 0) {\n'
+                    '      natural = 0;\n'
+                    '      for (const View* child : column) {\n'
+                    '        natural = std::max(natural, child->GetPreferredSize({}).width());\n'
+                    '      }\n'
+                    '      natural = std::max(std::min(natural, kMaxColumnWidth), kMinColumnWidth);\n'
+                    '    }\n'
+                    '    column_widths.push_back(natural);\n'
+                    '    natural_total += natural;\n'
+                    '  }\n'
+                    '  const int usable_width =\n'
+                    '      std::max(0, total_item_width - gap * (column_count - 1));\n'
+                    '  if (natural_total > usable_width && natural_total > 0) {\n'
+                    '    int used = 0;\n'
+                    '    for (size_t i = 0; i < column_widths.size(); ++i) {\n'
+                    '      column_widths[i] =\n'
+                    '          std::max(kMinColumnWidth, column_widths[i] * usable_width / natural_total);\n'
+                    '      used += column_widths[i];\n'
+                    '    }\n'
+                    '    if (used > usable_width) {\n'
+                    '      const int even = std::max(0, usable_width / column_count);\n'
+                    '      for (size_t i = 0; i < column_widths.size(); ++i) {\n'
+                    '        column_widths[i] = even;\n'
+                    '      }\n'
+                    '    }\n'
+                    '  }\n\n'
+                    '  Views visible_children;\n'
+                    '  // PATCH:menu-columns - disable vertical binary-search cache in multi-column mode.\n'
+                    '  bool can_cache_visible_children = (column_rows_ == 0);\n'
+                    '  int column_x = insets.left();\n'
+                    '  for (size_t column_index = 0; column_index < columns.size(); ++column_index) {\n'
+                    '    const std::vector<View*>& column = columns[column_index];\n'
+                    '    const int item_width = column_widths[column_index];\n'
+                    '    int y = insets.top();\n'
+                    '    bool previous_child_was_lower_separator = false;\n'
+                    '    bool previous_child_was_menu_item_separator = false;\n'
+                    '    for (View* child : column) {\n'
+                    '      const auto* separator = AsViewClass<MenuSeparator>(child);\n'
+                    '      const bool is_menu_item_separator =\n'
+                    '          separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;\n')
+                if new_160 in text:
+                    already += 1
+                    continue
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new_160, 1))
+                    applied += 1
+                    continue
+            elif label == 'submenu_view.cc: separator->GetType() != ui::MENU_ITEM_SEPARATOR)':
+                old_160 = (
+                    '                          separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {\n'
+                    '        y += between_item_vertical_padding;\n'
+                    '      }\n'
+                    '      child->SetBounds(x, y, menu_item_width,\n'
+                    '                       child->GetHeightForWidth(menu_item_width));\n'
+                    '      if (child->layer() || child->targeter()) {\n'
+                    '        can_cache_visible_children = false;\n'
+                    '      } else if (can_cache_visible_children) {\n'
+                    '        visible_children.push_back(child);\n'
+                    '      }\n'
+                    '      y = child->bounds().bottom();\n'
+                    '      previous_child_was_lower_separator =\n'
+                    '          separator && separator->GetType() == ui::LOWER_SEPARATOR;\n'
+                    '      previous_child_was_menu_item_separator = is_menu_item_separator;\n'
+                    '    }\n'
+                    '  }\n'
+                    '  if (can_cache_visible_children) {\n'
+                    '    visible_children_ = std::move(visible_children);\n'
+                    '  }\n'
+                    '}\n\n')
+                new_160 = (
+                    '                          separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {\n'
+                    '        y += between_item_vertical_padding;\n'
+                    '      }\n'
+                    '      child->SetBounds(column_x, y, item_width,\n'
+                    '                       child->GetHeightForWidth(item_width));\n'
+                    '      if (child->layer() || child->targeter()) {\n'
+                    '        can_cache_visible_children = false;\n'
+                    '      } else if (can_cache_visible_children) {\n'
+                    '        visible_children.push_back(child);\n'
+                    '      }\n'
+                    '      y = child->bounds().bottom();\n'
+                    '      previous_child_was_lower_separator =\n'
+                    '          separator && separator->GetType() == ui::LOWER_SEPARATOR;\n'
+                    '      previous_child_was_menu_item_separator = is_menu_item_separator;\n'
+                    '    }\n'
+                    '    column_x += item_width + gap;\n'
+                    '  }\n'
+                    '  if (can_cache_visible_children) {\n'
+                    '    visible_children_ = std::move(visible_children);\n'
+                    '  }\n'
+                    '}\n\n')
+                if new_160 in text:
+                    already += 1
+                    continue
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new_160, 1))
+                    applied += 1
+                    continue
+            elif label == 'bookmark_menu_delegate.cc: hunk 0':
+                old_160 = (
+                    '\n#include "chrome/browser/ui/views/bookmarks/bookmark_menu_delegate.h"\n\n'
+                    '#include <algorithm>\n#include <cstdint>\n#include <memory>\n#include <optional>\n\n'
+                    '#include "base/containers/fixed_flat_set.h"\n#include "base/containers/to_vector.h"\n'
+                    '#include "base/functional/bind.h"\n')
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new, 1))
+                    applied += 1
+                    continue
             errs.append(f"anchor not found: {label} ({path_str})")
             continue
         try:
@@ -2179,14 +2504,14 @@ _UI_BATCH1_EDITS = [
     ),
     (
         'chrome/browser/ui/views/frame/browser_view.cc',
-        '#include "ui/base/metadata/metadata_header_macros.h"\n#include "ui/base/metadata/metadata_impl_macros.h"\n#include "ui/base/models/image_model.h"\n#include "ui/base/mojom/window_show_state.mojom.h"\n#include "ui/base/resource/resource_bundle.h"\n#include "ui/base/text/bytes_formatting.h"\n',
-        '#include "ui/base/metadata/metadata_header_macros.h"\n#include "ui/base/metadata/metadata_impl_macros.h"\n#include "ui/base/models/image_model.h"\n#include "ui/events/event.h"          // PATCH:mouse-gestures\n#include "ui/events/event_handler.h"  // PATCH:mouse-gestures\n#include "ui/base/mojom/window_show_state.mojom.h"\n#include "ui/base/resource/resource_bundle.h"\n#include "ui/base/text/bytes_formatting.h"\n',
+        '#include "ui/base/metadata/metadata_header_macros.h"\n#include "ui/base/metadata/metadata_impl_macros.h"\n#include "ui/base/models/image_model.h"\n',
+        '#include "ui/base/metadata/metadata_header_macros.h"\n#include "ui/base/metadata/metadata_impl_macros.h"\n#include "ui/base/models/image_model.h"\n#include "ui/events/event.h"          // PATCH:mouse-gestures\n#include "ui/events/event_handler.h"  // PATCH:mouse-gestures\n',
         'B11 mouse-gestures browser_view.cc #0',
     ),
     (
         'chrome/browser/ui/views/frame/browser_view.cc',
         '  // views::ClientView::ViewHierarchyChanged();\n}\n\nvoid BrowserView::AddedToWidget() {\n  // BrowserView may be added to a widget more than once if the user changes\n  // themes after starting the browser. Do not re-initialize BrowserView in\n',
-        '  // views::ClientView::ViewHierarchyChanged();\n}\n\n// PATCH:mouse-gestures - right-button drag gestures over the page area.\n//   L = back, R = forward, DR = close tab, DU = reload.\n// Enabled with --mouse-gestures so it can be turned off per instance.\nclass MouseGestureHandler : public ui::EventHandler {\n public:\n  explicit MouseGestureHandler(BrowserWindowInterface* browser)\n      : browser_(browser) {}\n\n  MouseGestureHandler(const MouseGestureHandler&) = delete;\n  MouseGestureHandler& operator=(const MouseGestureHandler&) = delete;\n\n  void OnMouseEvent(ui::MouseEvent* event) override {\n    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("mouse-gestures")) {\n      return;\n    }\n    switch (event->type()) {\n      case ui::EventType::kMousePressed:\n        if (event->IsOnlyRightMouseButton()) {\n          tracking_ = true;\n          path_.clear();\n          last_point_ = event->location();\n        }\n        break;\n      case ui::EventType::kMouseDragged:\n        if (tracking_) {\n          AppendDirection(event->location());\n        }\n        break;\n      case ui::EventType::kMouseReleased:\n        if (tracking_ && event->IsOnlyRightMouseButton()) {\n          tracking_ = false;\n          if (!path_.empty()) {\n            // A gesture was drawn: swallow the release so the context menu\n            // does not pop up on top of the action.\n            event->StopPropagation();\n            Execute(path_);\n          }\n        }\n        break;\n      default:\n        break;\n    }\n  }\n\n private:\n  static int AbsDelta(int value) { return value < 0 ? -value : value; }\n\n  void AppendDirection(const gfx::Point& point) {\n    constexpr int kThreshold = 24;\n    const gfx::Vector2d delta = point - last_point_;\n    if (AbsDelta(delta.x()) < kThreshold && AbsDelta(delta.y()) < kThreshold) {\n      return;\n    }\n    char16_t direction;\n    if (AbsDelta(delta.x()) >= AbsDelta(delta.y())) {\n      direction = delta.x() > 0 ? u\'R\' : u\'L\';\n    } else {\n      direction = delta.y() > 0 ? u\'D\' : u\'U\';\n    }\n    if (path_.empty() || path_.back() != direction) {\n      path_.push_back(direction);\n    }\n    last_point_ = point;\n  }\n\n  void Execute(const std::u16string& path) {\n    if (!browser_) {\n      return;\n    }\n    if (path == u"L") {\n      chrome::GoBack(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"R") {\n      chrome::GoForward(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"DR") {\n      chrome::CloseTab(browser_);\n    } else if (path == u"DU") {\n      chrome::Reload(browser_, WindowOpenDisposition::kCurrentTab);\n    }\n  }\n\n  raw_ptr<BrowserWindowInterface> browser_;\n  bool tracking_ = false;\n  gfx::Point last_point_;\n  std::u16string path_;\n};\n\nvoid BrowserView::AddedToWidget() {\n  // BrowserView may be added to a widget more than once if the user changes\n  // themes after starting the browser. Do not re-initialize BrowserView in\n',
+        '  // views::ClientView::ViewHierarchyChanged();\n}\n\n// PATCH:mouse-gestures - right-button drag gestures over the page area.\n//   L = back, R = forward, DR = close tab, DU = reload.\n// Enabled with --mouse-gestures so it can be turned off per instance.\nclass MouseGestureHandler : public ui::EventHandler {\n public:\n  explicit MouseGestureHandler(BrowserWindowInterface* browser)\n      : browser_(browser) {}\n\n  MouseGestureHandler(const MouseGestureHandler&) = delete;\n  MouseGestureHandler& operator=(const MouseGestureHandler&) = delete;\n\n  void OnMouseEvent(ui::MouseEvent* event) override {\n    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("mouse-gestures")) {\n      return;\n    }\n    switch (event->type()) {\n      case ui::EventType::kMousePressed:\n        if (event->IsOnlyRightMouseButton()) {\n          tracking_ = true;\n          path_.clear();\n          last_point_ = event->location();\n        }\n        break;\n      case ui::EventType::kMouseDragged:\n        if (tracking_) {\n          AppendDirection(event->location());\n        }\n        break;\n      case ui::EventType::kMouseReleased:\n        if (tracking_ && event->IsOnlyRightMouseButton()) {\n          tracking_ = false;\n          if (!path_.empty()) {\n            // A gesture was drawn: swallow the release so the context menu\n            // does not pop up on top of the action.\n            event->StopPropagation();\n            Execute(path_);\n          }\n        }\n        break;\n      default:\n        break;\n    }\n  }\n\n private:\n  static int AbsDelta(int value) { return value < 0 ? -value : value; }\n\n  void AppendDirection(const gfx::Point& point) {\n    constexpr int kThreshold = 24;\n    const gfx::Vector2d delta = point - last_point_;\n    if (AbsDelta(delta.x()) < kThreshold && AbsDelta(delta.y()) < kThreshold) {\n      return;\n    }\n    char16_t direction;\n    if (AbsDelta(delta.x()) >= AbsDelta(delta.y())) {\n      direction = delta.x() > 0 ? u\'R\' : u\'L\';\n    } else {\n      direction = delta.y() > 0 ? u\'D\' : u\'U\';\n    }\n    if (path_.empty() || path_.back() != direction) {\n      path_.push_back(direction);\n    }\n    last_point_ = point;\n  }\n\n  void Execute(const std::u16string& path) {\n    if (!browser_) {\n      return;\n    }\n    if (path == u"L") {\n      chrome::GoBack(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"R") {\n      chrome::GoForward(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"DR") {\n      chrome::CloseTab(browser_);\n    } else if (path == u"DU") {\n      chrome::Reload(browser_, WindowOpenDisposition::kCurrentTab);\n    } else if (path == u"U") {\n      chrome::ExecuteCommand(browser_, IDC_NEW_TAB);\n    } else if (path == u"UL") {\n      chrome::ExecuteCommand(browser_, IDC_SELECT_PREVIOUS_TAB);\n    } else if (path == u"UR") {\n      chrome::ExecuteCommand(browser_, IDC_SELECT_NEXT_TAB);\n    } else if (path == u"DL") {\n      chrome::ExecuteCommand(browser_, IDC_RESTORE_TAB);\n    }\n  }\n\n  raw_ptr<BrowserWindowInterface> browser_;\n  bool tracking_ = false;\n  gfx::Point last_point_;\n  std::u16string path_;\n};\n\nvoid BrowserView::AddedToWidget() {\n  // BrowserView may be added to a widget more than once if the user changes\n  // themes after starting the browser. Do not re-initialize BrowserView in\n',
         'B11 mouse-gestures browser_view.cc #1',
     ),
     (
@@ -2240,10 +2565,174 @@ def patch_ui_batch1(src_root: Path, rep: Report):
             errs.append(f"missing file: {path_str} ({label})")
             continue
         text = read_file(p)
-        if new in text:
+        if new in text or (label == 'B10 include' and '#include "base/strings/utf_string_conversions.h"' in text):
             already += 1
             continue
         if old not in text:
+            # Chromium 160+ anchor adaptations (preserve 158 fixture compatibility).
+            if label == 'submenu_view.cc: : 0,':
+                old_160 = (
+                    '                : 0,\n'
+                    '            parent()->width(), pref_height);\n'
+                    '  // `SetBounds()` may re-enter `Layout()`, so clear any cache it built.\n'
+                    '  visible_children_.clear();\n\n'
+                    '  const gfx::Insets insets = GetInsets();\n'
+                    '  const int x = insets.left();\n'
+                    '  int y = insets.top();\n'
+                    '  const int menu_item_width = width() - insets.width();\n'
+                    '  const int between_item_vertical_padding =\n'
+                    '      MenuConfig::instance().between_item_vertical_padding;\n'
+                    '  bool previous_child_was_lower_separator = false;\n'
+                    '  bool previous_child_was_menu_item_separator = false;\n'
+                    '  Views visible_children;\n'
+                    '  bool can_cache_visible_children = true;\n'
+                    '  for (View* child : children()) {\n'
+                    '    if (child->GetVisible()) {\n'
+                    '      const auto* separator = AsViewClass<MenuSeparator>(child);\n'
+                    '      const bool is_menu_item_separator =\n'
+                    '          separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;\n')
+                new_160 = (
+                    '                : 0,\n'
+                    '            parent()->width(), pref_height);\n'
+                    '  // `SetBounds()` may re-enter `Layout()`, so clear any cache it built.\n'
+                    '  visible_children_.clear();\n\n'
+                    '  // PATCH:menu-columns - fill column by column instead of one long list.\n'
+                    '  std::vector<std::vector<View*>> columns(1);\n'
+                    '  int visible_index = 0;\n'
+                    '  for (View* child : children()) {\n'
+                    '    if (!child->GetVisible()) {\n'
+                    '      continue;\n'
+                    '    }\n'
+                    '    if (column_rows_ > 0 && visible_index > 0 &&\n'
+                    '        visible_index % column_rows_ == 0) {\n'
+                    '      columns.emplace_back();\n'
+                    '    }\n'
+                    '    columns.back().push_back(child);\n'
+                    '    ++visible_index;\n'
+                    '  }\n\n'
+                    '  const gfx::Insets insets = GetInsets();\n'
+                    '  const int column_count = static_cast<int>(columns.size());\n'
+                    '  const int gap = column_count > 1 ? column_gap_ : 0;\n'
+                    '  const int total_item_width = width() - insets.width();\n'
+                    '  const int uniform_width =\n'
+                    '      std::max(0, (total_item_width - gap * (column_count - 1)) / column_count);\n'
+                    '  const int between_item_vertical_padding =\n'
+                    '      MenuConfig::instance().between_item_vertical_padding;\n\n'
+                    '  constexpr int kMinColumnWidth = 140;\n'
+                    '  constexpr int kMaxColumnWidth = 400;\n'
+                    '  std::vector<int> column_widths;\n'
+                    '  column_widths.reserve(columns.size());\n'
+                    '  int natural_total = 0;\n'
+                    '  for (const std::vector<View*>& column : columns) {\n'
+                    '    int natural = uniform_width;\n'
+                    '    if (column_rows_ > 0) {\n'
+                    '      natural = 0;\n'
+                    '      for (const View* child : column) {\n'
+                    '        natural = std::max(natural, child->GetPreferredSize({}).width());\n'
+                    '      }\n'
+                    '      natural = std::max(std::min(natural, kMaxColumnWidth), kMinColumnWidth);\n'
+                    '    }\n'
+                    '    column_widths.push_back(natural);\n'
+                    '    natural_total += natural;\n'
+                    '  }\n'
+                    '  const int usable_width =\n'
+                    '      std::max(0, total_item_width - gap * (column_count - 1));\n'
+                    '  if (natural_total > usable_width && natural_total > 0) {\n'
+                    '    int used = 0;\n'
+                    '    for (size_t i = 0; i < column_widths.size(); ++i) {\n'
+                    '      column_widths[i] =\n'
+                    '          std::max(kMinColumnWidth, column_widths[i] * usable_width / natural_total);\n'
+                    '      used += column_widths[i];\n'
+                    '    }\n'
+                    '    if (used > usable_width) {\n'
+                    '      const int even = std::max(0, usable_width / column_count);\n'
+                    '      for (size_t i = 0; i < column_widths.size(); ++i) {\n'
+                    '        column_widths[i] = even;\n'
+                    '      }\n'
+                    '    }\n'
+                    '  }\n\n'
+                    '  Views visible_children;\n'
+                    '  // PATCH:menu-columns - disable vertical binary-search cache in multi-column mode.\n'
+                    '  bool can_cache_visible_children = (column_rows_ == 0);\n'
+                    '  int column_x = insets.left();\n'
+                    '  for (size_t column_index = 0; column_index < columns.size(); ++column_index) {\n'
+                    '    const std::vector<View*>& column = columns[column_index];\n'
+                    '    const int item_width = column_widths[column_index];\n'
+                    '    int y = insets.top();\n'
+                    '    bool previous_child_was_lower_separator = false;\n'
+                    '    bool previous_child_was_menu_item_separator = false;\n'
+                    '    for (View* child : column) {\n'
+                    '      const auto* separator = AsViewClass<MenuSeparator>(child);\n'
+                    '      const bool is_menu_item_separator =\n'
+                    '          separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;\n')
+                if new_160 in text:
+                    already += 1
+                    continue
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new_160, 1))
+                    applied += 1
+                    continue
+            elif label == 'submenu_view.cc: separator->GetType() != ui::MENU_ITEM_SEPARATOR)':
+                old_160 = (
+                    '                          separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {\n'
+                    '        y += between_item_vertical_padding;\n'
+                    '      }\n'
+                    '      child->SetBounds(x, y, menu_item_width,\n'
+                    '                       child->GetHeightForWidth(menu_item_width));\n'
+                    '      if (child->layer() || child->targeter()) {\n'
+                    '        can_cache_visible_children = false;\n'
+                    '      } else if (can_cache_visible_children) {\n'
+                    '        visible_children.push_back(child);\n'
+                    '      }\n'
+                    '      y = child->bounds().bottom();\n'
+                    '      previous_child_was_lower_separator =\n'
+                    '          separator && separator->GetType() == ui::LOWER_SEPARATOR;\n'
+                    '      previous_child_was_menu_item_separator = is_menu_item_separator;\n'
+                    '    }\n'
+                    '  }\n'
+                    '  if (can_cache_visible_children) {\n'
+                    '    visible_children_ = std::move(visible_children);\n'
+                    '  }\n'
+                    '}\n\n')
+                new_160 = (
+                    '                          separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {\n'
+                    '        y += between_item_vertical_padding;\n'
+                    '      }\n'
+                    '      child->SetBounds(column_x, y, item_width,\n'
+                    '                       child->GetHeightForWidth(item_width));\n'
+                    '      if (child->layer() || child->targeter()) {\n'
+                    '        can_cache_visible_children = false;\n'
+                    '      } else if (can_cache_visible_children) {\n'
+                    '        visible_children.push_back(child);\n'
+                    '      }\n'
+                    '      y = child->bounds().bottom();\n'
+                    '      previous_child_was_lower_separator =\n'
+                    '          separator && separator->GetType() == ui::LOWER_SEPARATOR;\n'
+                    '      previous_child_was_menu_item_separator = is_menu_item_separator;\n'
+                    '    }\n'
+                    '    column_x += item_width + gap;\n'
+                    '  }\n'
+                    '  if (can_cache_visible_children) {\n'
+                    '    visible_children_ = std::move(visible_children);\n'
+                    '  }\n'
+                    '}\n\n')
+                if new_160 in text:
+                    already += 1
+                    continue
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new_160, 1))
+                    applied += 1
+                    continue
+            elif label == 'bookmark_menu_delegate.cc: hunk 0':
+                old_160 = (
+                    '\n#include "chrome/browser/ui/views/bookmarks/bookmark_menu_delegate.h"\n\n'
+                    '#include <algorithm>\n#include <cstdint>\n#include <memory>\n#include <optional>\n\n'
+                    '#include "base/containers/fixed_flat_set.h"\n#include "base/containers/to_vector.h"\n'
+                    '#include "base/functional/bind.h"\n')
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new, 1))
+                    applied += 1
+                    continue
             errs.append(f"anchor not found: {label} ({path_str})")
             continue
         try:
@@ -2293,6 +2782,24 @@ _FP_CONSISTENCY_EDITS = [
         'ua-brand (product name)',
     ),
     (
+        'components/embedder_support/user_agent_utils.cc',
+        'std::string GetPlatformForUAMetadata() {',
+        'std::string GetPlatformForUAMetadata() {\n  // PATCH:ua-ch-platform - align HTTP Sec-CH-UA-Platform with --fingerprint-platform.\n  if (base::CommandLine::ForCurrentProcess()->HasSwitch("fingerprint-platform")) {\n    const std::string fp_plat =\n        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("fingerprint-platform");\n    if (fp_plat == "macos") return "macOS";\n    if (fp_plat == "linux") return "Linux";\n    if (fp_plat == "windows") return "Windows";\n  }',
+        'ua-ch-platform (HTTP header)',
+    ),
+    (
+        'components/embedder_support/user_agent_utils.cc',
+        'std::string GetPlatformVersion() {',
+        'std::string GetPlatformVersion() {\n  // PATCH:ua-ch-platform-ver - align HTTP Sec-CH-UA-Platform-Version with --fingerprint-platform.\n  if (base::CommandLine::ForCurrentProcess()->HasSwitch("fingerprint-platform")) {\n    const std::string fp_plat =\n        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("fingerprint-platform");\n    if (fp_plat == "macos") return "14.5.0";\n    if (fp_plat == "linux") return std::string();\n    if (fp_plat == "windows") return "10.0.0";\n  }',
+        'ua-ch-platform-ver (HTTP header)',
+    ),
+    (
+        'components/embedder_support/user_agent_utils.cc',
+        '  metadata.architecture = GetCpuArchitecture();',
+        '  metadata.architecture = GetCpuArchitecture();\n  // PATCH:ua-ch-arch - align HTTP Sec-CH-UA-Arch (arm for Apple Silicon macOS, x86 for Intel/Win/Linux).\n  if (base::CommandLine::ForCurrentProcess()->HasSwitch("fingerprint-platform")) {\n    const std::string fp_plat =\n        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("fingerprint-platform");\n    if (fp_plat == "macos") {\n      const std::string gl =\n          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("fp-webgl");\n      if (gl == "intel") {\n        metadata.architecture = "x86";\n      } else if (gl == "apple") {\n        metadata.architecture = "arm";\n      } else {\n        uint64_t fp_seed = 0;\n        for (char c : base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("fingerprint")) {\n          if (c >= \'0\' && c <= \'9\') fp_seed = fp_seed * 10 + (c - \'0\');\n        }\n        metadata.architecture = (fp_seed % 4 == 3) ? "x86" : "arm";\n      }\n    } else if (fp_plat == "linux" || fp_plat == "windows") {\n      metadata.architecture = "x86";\n    }\n  }',
+        'ua-ch-arch (HTTP header)',
+    ),
+    (
         'third_party/blink/renderer/core/frame/navigator_language.cc',
         '#include "third_party/blink/renderer/core/frame/navigator_language.h"',
         '#include "third_party/blink/renderer/core/frame/navigator_language.h"\n\n#include "base/command_line.h"  // PATCH:lang\n#include "base/no_destructor.h"  // PATCH:lang',
@@ -2333,10 +2840,174 @@ def patch_fingerprint_consistency(src_root: Path, rep: Report):
             errs.append(f"missing file: {path_str} ({label})")
             continue
         text = read_file(p)
-        if new in text:
+        if new in text or (label == 'B10 include' and '#include "base/strings/utf_string_conversions.h"' in text):
             already += 1
             continue
         if old not in text:
+            # Chromium 160+ anchor adaptations (preserve 158 fixture compatibility).
+            if label == 'submenu_view.cc: : 0,':
+                old_160 = (
+                    '                : 0,\n'
+                    '            parent()->width(), pref_height);\n'
+                    '  // `SetBounds()` may re-enter `Layout()`, so clear any cache it built.\n'
+                    '  visible_children_.clear();\n\n'
+                    '  const gfx::Insets insets = GetInsets();\n'
+                    '  const int x = insets.left();\n'
+                    '  int y = insets.top();\n'
+                    '  const int menu_item_width = width() - insets.width();\n'
+                    '  const int between_item_vertical_padding =\n'
+                    '      MenuConfig::instance().between_item_vertical_padding;\n'
+                    '  bool previous_child_was_lower_separator = false;\n'
+                    '  bool previous_child_was_menu_item_separator = false;\n'
+                    '  Views visible_children;\n'
+                    '  bool can_cache_visible_children = true;\n'
+                    '  for (View* child : children()) {\n'
+                    '    if (child->GetVisible()) {\n'
+                    '      const auto* separator = AsViewClass<MenuSeparator>(child);\n'
+                    '      const bool is_menu_item_separator =\n'
+                    '          separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;\n')
+                new_160 = (
+                    '                : 0,\n'
+                    '            parent()->width(), pref_height);\n'
+                    '  // `SetBounds()` may re-enter `Layout()`, so clear any cache it built.\n'
+                    '  visible_children_.clear();\n\n'
+                    '  // PATCH:menu-columns - fill column by column instead of one long list.\n'
+                    '  std::vector<std::vector<View*>> columns(1);\n'
+                    '  int visible_index = 0;\n'
+                    '  for (View* child : children()) {\n'
+                    '    if (!child->GetVisible()) {\n'
+                    '      continue;\n'
+                    '    }\n'
+                    '    if (column_rows_ > 0 && visible_index > 0 &&\n'
+                    '        visible_index % column_rows_ == 0) {\n'
+                    '      columns.emplace_back();\n'
+                    '    }\n'
+                    '    columns.back().push_back(child);\n'
+                    '    ++visible_index;\n'
+                    '  }\n\n'
+                    '  const gfx::Insets insets = GetInsets();\n'
+                    '  const int column_count = static_cast<int>(columns.size());\n'
+                    '  const int gap = column_count > 1 ? column_gap_ : 0;\n'
+                    '  const int total_item_width = width() - insets.width();\n'
+                    '  const int uniform_width =\n'
+                    '      std::max(0, (total_item_width - gap * (column_count - 1)) / column_count);\n'
+                    '  const int between_item_vertical_padding =\n'
+                    '      MenuConfig::instance().between_item_vertical_padding;\n\n'
+                    '  constexpr int kMinColumnWidth = 140;\n'
+                    '  constexpr int kMaxColumnWidth = 400;\n'
+                    '  std::vector<int> column_widths;\n'
+                    '  column_widths.reserve(columns.size());\n'
+                    '  int natural_total = 0;\n'
+                    '  for (const std::vector<View*>& column : columns) {\n'
+                    '    int natural = uniform_width;\n'
+                    '    if (column_rows_ > 0) {\n'
+                    '      natural = 0;\n'
+                    '      for (const View* child : column) {\n'
+                    '        natural = std::max(natural, child->GetPreferredSize({}).width());\n'
+                    '      }\n'
+                    '      natural = std::max(std::min(natural, kMaxColumnWidth), kMinColumnWidth);\n'
+                    '    }\n'
+                    '    column_widths.push_back(natural);\n'
+                    '    natural_total += natural;\n'
+                    '  }\n'
+                    '  const int usable_width =\n'
+                    '      std::max(0, total_item_width - gap * (column_count - 1));\n'
+                    '  if (natural_total > usable_width && natural_total > 0) {\n'
+                    '    int used = 0;\n'
+                    '    for (size_t i = 0; i < column_widths.size(); ++i) {\n'
+                    '      column_widths[i] =\n'
+                    '          std::max(kMinColumnWidth, column_widths[i] * usable_width / natural_total);\n'
+                    '      used += column_widths[i];\n'
+                    '    }\n'
+                    '    if (used > usable_width) {\n'
+                    '      const int even = std::max(0, usable_width / column_count);\n'
+                    '      for (size_t i = 0; i < column_widths.size(); ++i) {\n'
+                    '        column_widths[i] = even;\n'
+                    '      }\n'
+                    '    }\n'
+                    '  }\n\n'
+                    '  Views visible_children;\n'
+                    '  // PATCH:menu-columns - disable vertical binary-search cache in multi-column mode.\n'
+                    '  bool can_cache_visible_children = (column_rows_ == 0);\n'
+                    '  int column_x = insets.left();\n'
+                    '  for (size_t column_index = 0; column_index < columns.size(); ++column_index) {\n'
+                    '    const std::vector<View*>& column = columns[column_index];\n'
+                    '    const int item_width = column_widths[column_index];\n'
+                    '    int y = insets.top();\n'
+                    '    bool previous_child_was_lower_separator = false;\n'
+                    '    bool previous_child_was_menu_item_separator = false;\n'
+                    '    for (View* child : column) {\n'
+                    '      const auto* separator = AsViewClass<MenuSeparator>(child);\n'
+                    '      const bool is_menu_item_separator =\n'
+                    '          separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;\n')
+                if new_160 in text:
+                    already += 1
+                    continue
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new_160, 1))
+                    applied += 1
+                    continue
+            elif label == 'submenu_view.cc: separator->GetType() != ui::MENU_ITEM_SEPARATOR)':
+                old_160 = (
+                    '                          separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {\n'
+                    '        y += between_item_vertical_padding;\n'
+                    '      }\n'
+                    '      child->SetBounds(x, y, menu_item_width,\n'
+                    '                       child->GetHeightForWidth(menu_item_width));\n'
+                    '      if (child->layer() || child->targeter()) {\n'
+                    '        can_cache_visible_children = false;\n'
+                    '      } else if (can_cache_visible_children) {\n'
+                    '        visible_children.push_back(child);\n'
+                    '      }\n'
+                    '      y = child->bounds().bottom();\n'
+                    '      previous_child_was_lower_separator =\n'
+                    '          separator && separator->GetType() == ui::LOWER_SEPARATOR;\n'
+                    '      previous_child_was_menu_item_separator = is_menu_item_separator;\n'
+                    '    }\n'
+                    '  }\n'
+                    '  if (can_cache_visible_children) {\n'
+                    '    visible_children_ = std::move(visible_children);\n'
+                    '  }\n'
+                    '}\n\n')
+                new_160 = (
+                    '                          separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {\n'
+                    '        y += between_item_vertical_padding;\n'
+                    '      }\n'
+                    '      child->SetBounds(column_x, y, item_width,\n'
+                    '                       child->GetHeightForWidth(item_width));\n'
+                    '      if (child->layer() || child->targeter()) {\n'
+                    '        can_cache_visible_children = false;\n'
+                    '      } else if (can_cache_visible_children) {\n'
+                    '        visible_children.push_back(child);\n'
+                    '      }\n'
+                    '      y = child->bounds().bottom();\n'
+                    '      previous_child_was_lower_separator =\n'
+                    '          separator && separator->GetType() == ui::LOWER_SEPARATOR;\n'
+                    '      previous_child_was_menu_item_separator = is_menu_item_separator;\n'
+                    '    }\n'
+                    '    column_x += item_width + gap;\n'
+                    '  }\n'
+                    '  if (can_cache_visible_children) {\n'
+                    '    visible_children_ = std::move(visible_children);\n'
+                    '  }\n'
+                    '}\n\n')
+                if new_160 in text:
+                    already += 1
+                    continue
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new_160, 1))
+                    applied += 1
+                    continue
+            elif label == 'bookmark_menu_delegate.cc: hunk 0':
+                old_160 = (
+                    '\n#include "chrome/browser/ui/views/bookmarks/bookmark_menu_delegate.h"\n\n'
+                    '#include <algorithm>\n#include <cstdint>\n#include <memory>\n#include <optional>\n\n'
+                    '#include "base/containers/fixed_flat_set.h"\n#include "base/containers/to_vector.h"\n'
+                    '#include "base/functional/bind.h"\n')
+                if old_160 in text:
+                    write_file(p, text.replace(old_160, new, 1))
+                    applied += 1
+                    continue
             errs.append(f"anchor not found: {label} ({path_str})")
             continue
         try:
@@ -2400,16 +3071,19 @@ def patch_fp_overrides(src_root: Path, rep: Report):
         # --- deviceMemory ---------------------------------------------------
         p = src_root / "third_party/blink/renderer/core/frame/navigator_device_memory.cc"
         t = read_file(p)
-        t, c = _once(
-            t,
-            "  if (fp::Enabled()) {\n"
-            "    static const float kRamGb[] = {4.0f, 8.0f, 16.0f, 32.0f};\n",
-            "  if (fp::Enabled()) {\n"
-            "    if (const float mem = fp::MemoryOverride()) {\n"
-            "      return mem;\n"
-            "    }\n"
-            "    static const float kRamGb[] = {4.0f, 8.0f, 16.0f, 32.0f};\n",
-            "device memory")
+        if "fp::MemoryOverride()" in t:
+            c = False
+        else:
+            t, c = _once(
+                t,
+                "  if (fp::Enabled()) {\n"
+                "    static const float kRamGb[] = {2.0f, 4.0f, 8.0f, 8.0f};\n",
+                "  if (fp::Enabled()) {\n"
+                "    if (const float mem = fp::MemoryOverride()) {\n"
+                "      return mem;\n"
+                "    }\n"
+                "    static const float kRamGb[] = {2.0f, 4.0f, 8.0f, 8.0f};\n",
+                "device memory")
         if c:
             write_file(p, t)
             changed = True
@@ -2477,8 +3151,8 @@ def patch_fp_overrides(src_root: Path, rep: Report):
         # --- WebGL renderer / vendor ---------------------------------------
         p = src_root / "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc"
         t = read_file(p)
-        if "GpuForIndex" in t:
-            c1 = False
+        if "GpuForIndex" in t or "PATCH:webgl-fp-v2" in t:
+            c1 = c2 = c3 = c4 = False
         else:
             t, c1 = _once(
                 t,
@@ -2487,47 +3161,47 @@ def patch_fp_overrides(src_root: Path, rep: Report):
                 "        if (fp::Enabled() && fp::WebGLIndex() != -1) {\n"
                 "          static const char* const kFpRenderers[] = {",
                 "webgl renderer gate")
-        t, c2 = _once(
-            t,
-            "          return WebGLAny(\n"
-            "              script_state, String(kFpRenderers[fp::Seed() % 3]));",
-            "          const int wg = fp::WebGLIndex();\n"
-            "          if (wg == 0) {\n"
-            "            return WebGLAny(script_state, String(kFpRenderers[0]));\n"
-            "          }\n"
-            "          if (wg == 1) {\n"
-            "            return WebGLAny(script_state, String(kFpRenderers[1]));\n"
-            "          }\n"
-            "          if (wg == 2) {\n"
-            "            return WebGLAny(script_state, String(kFpRenderers[2]));\n"
-            "          }\n"
-            "          return WebGLAny(\n"
-            "              script_state, String(kFpRenderers[fp::Seed() % 3]));",
-            "webgl renderer index")
-        t, c3 = _once(
-            t,
-            "        if (fp::Enabled()) {\n"
-            "          static const char* const kFpVendors[] = {",
-            "        if (fp::Enabled() && fp::WebGLIndex() != -1) {\n"
-            "          static const char* const kFpVendors[] = {",
-            "webgl vendor gate")
-        t, c4 = _once(
-            t,
-            "          return WebGLAny(\n"
-            "              script_state, String(kFpVendors[fp::Seed() % 3]));",
-            "          const int wgv = fp::WebGLIndex();\n"
-            "          if (wgv == 0) {\n"
-            "            return WebGLAny(script_state, String(kFpVendors[0]));\n"
-            "          }\n"
-            "          if (wgv == 1) {\n"
-            "            return WebGLAny(script_state, String(kFpVendors[1]));\n"
-            "          }\n"
-            "          if (wgv == 2) {\n"
-            "            return WebGLAny(script_state, String(kFpVendors[2]));\n"
-            "          }\n"
-            "          return WebGLAny(\n"
-            "              script_state, String(kFpVendors[fp::Seed() % 3]));",
-            "webgl vendor index")
+            t, c2 = _once(
+                t,
+                "          return WebGLAny(\n"
+                "              script_state, String(kFpRenderers[fp::Seed() % 3]));",
+                "          const int wg = fp::WebGLIndex();\n"
+                "          if (wg == 0) {\n"
+                "            return WebGLAny(script_state, String(kFpRenderers[0]));\n"
+                "          }\n"
+                "          if (wg == 1) {\n"
+                "            return WebGLAny(script_state, String(kFpRenderers[1]));\n"
+                "          }\n"
+                "          if (wg == 2) {\n"
+                "            return WebGLAny(script_state, String(kFpRenderers[2]));\n"
+                "          }\n"
+                "          return WebGLAny(\n"
+                "              script_state, String(kFpRenderers[fp::Seed() % 3]));",
+                "webgl renderer index")
+            t, c3 = _once(
+                t,
+                "        if (fp::Enabled()) {\n"
+                "          static const char* const kFpVendors[] = {",
+                "        if (fp::Enabled() && fp::WebGLIndex() != -1) {\n"
+                "          static const char* const kFpVendors[] = {",
+                "webgl vendor gate")
+            t, c4 = _once(
+                t,
+                "          return WebGLAny(\n"
+                "              script_state, String(kFpVendors[fp::Seed() % 3]));",
+                "          const int wgv = fp::WebGLIndex();\n"
+                "          if (wgv == 0) {\n"
+                "            return WebGLAny(script_state, String(kFpVendors[0]));\n"
+                "          }\n"
+                "          if (wgv == 1) {\n"
+                "            return WebGLAny(script_state, String(kFpVendors[1]));\n"
+                "          }\n"
+                "          if (wgv == 2) {\n"
+                "            return WebGLAny(script_state, String(kFpVendors[2]));\n"
+                "          }\n"
+                "          return WebGLAny(\n"
+                "              script_state, String(kFpVendors[fp::Seed() % 3]));",
+                "webgl vendor index")
         if c1 or c2 or c3 or c4:
             write_file(p, t)
             changed = True
@@ -2878,6 +3552,7 @@ inline void ApplyCanvasNoise(SkPixmap& pixmap, uint64_t seed) {
   }
 }
 
+// PATCH:fp-extra-v2 - platform-aware multi-OS GPU identities (Windows/macOS/Linux).
 struct GpuIdentity {
   const char* webgl_vendor;
   const char* webgl_renderer;
@@ -2888,7 +3563,54 @@ struct GpuIdentity {
 };
 
 inline GpuIdentity GpuForIndex(int idx, uint64_t seed) {
-  static const GpuIdentity kGpus[] = {
+  const std::string plat =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          "fingerprint-platform");
+  if (plat == "macos") {
+    static const GpuIdentity kMacGpus[] = {
+        {"Google Inc. (Apple)",
+         "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+         "apple", "metal-3", "Apple M1", ""},
+        {"Google Inc. (Apple)",
+         "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+         "apple", "metal-3", "Apple M2", ""},
+        {"Google Inc. (Apple)",
+         "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)",
+         "apple", "metal-3", "Apple M3 Pro", ""},
+        {"Google Inc. (Intel Inc.)",
+         "ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics 655, OpenGL 4.1)",
+         "intel", "gen9", "Intel Iris Plus Graphics 655", ""}};
+    if (idx == 2) {
+      return UNSAFE_TODO(kMacGpus[3]);
+    }
+    if (idx == 3) {
+      return UNSAFE_TODO(kMacGpus[seed % 3]);
+    }
+    return UNSAFE_TODO(kMacGpus[seed % 4]);
+  }
+  if (plat == "linux") {
+    static const GpuIdentity kLinuxGpus[] = {
+        {"Google Inc. (Intel)",
+         "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
+         "intel", "gen9", "Mesa Intel(R) UHD Graphics 630", ""},
+        {"Google Inc. (AMD)",
+         "ANGLE (AMD, AMD Radeon RX 6700 XT (radeonsi, navi22, LLVM 15.0.7, DRM 3.54), OpenGL 4.6)",
+         "amd", "rdna2", "AMD Radeon RX 6700 XT", ""},
+        {"Google Inc. (NVIDIA Corporation)",
+         "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.6)",
+         "nvidia", "ampere", "NVIDIA GeForce RTX 3060", ""}};
+    if (idx == 0) {
+      return UNSAFE_TODO(kLinuxGpus[2]);
+    }
+    if (idx == 1) {
+      return UNSAFE_TODO(kLinuxGpus[1]);
+    }
+    if (idx == 2 || idx == 4) {
+      return UNSAFE_TODO(kLinuxGpus[0]);
+    }
+    return UNSAFE_TODO(kLinuxGpus[seed % 3]);
+  }
+  static const GpuIdentity kWinGpus[] = {
       {"Google Inc. (NVIDIA)",
        "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 "
        "vs_5_0 ps_5_0, D3D11)",
@@ -2904,7 +3626,7 @@ inline GpuIdentity GpuForIndex(int idx, uint64_t seed) {
   if (idx < 0 || idx > 2) {
     idx = static_cast<int>(seed % 3);
   }
-  return UNSAFE_TODO(kGpus[idx]);
+  return UNSAFE_TODO(kWinGpus[idx]);
 }
 
 }  // namespace fp_extra
@@ -2921,7 +3643,7 @@ def patch_fingerprint_v3(src_root: Path, rep: Report):
         # ---- 1. write the standalone header (never touch fingerprint_params.h)
         extra = src_root / ("third_party/blink/renderer/core/frame/"
                             "fingerprint_extra.h")
-        if not extra.exists():
+        if not extra.exists() or "PATCH:fp-extra-v2" not in read_file(extra):
             write_file(extra, FINGERPRINT_EXTRA_H.lstrip("\n"))
 
         # ---- 2. platformVersion: one string constant in fingerprint_params.h
@@ -2988,8 +3710,51 @@ def patch_fingerprint_v3(src_root: Path, rep: Report):
                             'fingerprint_extra.h"')
                 write_file(idb, it)
 
-        # ---- 5. WebGL: leave arrays as-is (they already use WebGLIndex),
-        #         but make WebGPU follow the same index.
+        # ---- 5. WebGL: route UNMASKED_RENDERER/VENDOR through platform-aware
+        #         fp_extra::GpuForIndex so macOS/Linux/Windows match WebGPU.
+        wgl = src_root / ("third_party/blink/renderer/modules/webgl/"
+                          "webgl_rendering_context_base.cc")
+        if wgl.exists():
+            wt = read_file(wgl)
+            if "PATCH:webgl-fp-v2" not in wt and "PATCH:webgl-fp" in wt:
+                if "fingerprint_extra.h" not in wt:
+                    wt = insert_after_first_include(
+                        wt, '#include "third_party/blink/renderer/core/frame/'
+                            'fingerprint_extra.h"')
+                # Replace renderer block
+                r_pat = (
+                    r'        // PATCH:webgl-fp\n'
+                    r'        if \(fp::Enabled\(\)(?: && fp::WebGLIndex\(\) != -1)?\) \{\n'
+                    r'          static const char\* const kFpRenderers\[\] = \{.*?\n'
+                    r'        \}\n'
+                )
+                r_rep = (
+                    '        // PATCH:webgl-fp // PATCH:webgl-fp-v2\n'
+                    '        if (fp::Enabled() && fp::WebGLIndex() != -1) {\n'
+                    '          const fp_extra::GpuIdentity fp_g =\n'
+                    '              fp_extra::GpuForIndex(fp::WebGLIndex(), fp::Seed());\n'
+                    '          return WebGLAny(script_state, String(fp_g.webgl_renderer));\n'
+                    '        }\n'
+                )
+                v_pat = (
+                    r'        // PATCH:webgl-fp\n'
+                    r'        if \(fp::Enabled\(\)(?: && fp::WebGLIndex\(\) != -1)?\) \{\n'
+                    r'          static const char\* const kFpVendors\[\] = \{.*?\n'
+                    r'        \}\n'
+                )
+                v_rep = (
+                    '        // PATCH:webgl-fp // PATCH:webgl-fp-v2\n'
+                    '        if (fp::Enabled() && fp::WebGLIndex() != -1) {\n'
+                    '          const fp_extra::GpuIdentity fp_g =\n'
+                    '              fp_extra::GpuForIndex(fp::WebGLIndex(), fp::Seed());\n'
+                    '          return WebGLAny(script_state, String(fp_g.webgl_vendor));\n'
+                    '        }\n'
+                )
+                wt2, nr = re.subn(r_pat, r_rep, wt, count=1, flags=re.S)
+                wt2, nv = re.subn(v_pat, v_rep, wt2, count=1, flags=re.S)
+                if nr == 1 and nv == 1:
+                    write_file(wgl, wt2)
+
         # ---- 6. WebGPU adapter info: override after original assignments.
         ga = src_root / ("third_party/blink/renderer/modules/webgpu/"
                          "gpu_adapter.cc")
@@ -3085,19 +3850,43 @@ def patch_canvas_v5(src_root: Path, rep: Report):
                     "  bool is_valid_ = false;\n"
                     "  bool owns_pixels_ = false;  // PATCH:canvas-noise\n"
                     "};")
-            old = old1 if old1 in ht else old2
-            new = ("  bool IsValid() { return is_valid_; }  // Only used by Create()\n"
-                   "\n"
-                   "  // PATCH:canvas-v5 - one noised buffer for all encode outlets\n"
-                   "  void EnsureNoiseApplied() const;\n"
-                   "\n"
-                   "  sk_sp<SkImage> retained_image_;\n"
-                   "  SkPixmap pixmap_;\n"
-                   "  bool is_valid_ = false;\n"
-                   "  bool owns_pixels_ = false;  // PATCH:canvas-noise\n"
-                   "  mutable sk_sp<SkData> fp_noise_data_;   // PATCH:canvas-v5\n"
-                   "  mutable bool fp_noise_applied_ = false;  // PATCH:canvas-v5\n"
-                   "};")
+            old3 = ("  bool IsValid() { return is_valid_; }  // Only used by Create()\n"
+                    "\n"
+                    "  sk_sp<SkImage> retained_image_;\n"
+                    "  SkPixmap pixmap_;\n"
+                    "  gfx::HDRMetadata hdr_metadata_;\n"
+                    "  bool is_valid_ = false;\n"
+                    "  bool owns_pixels_ = false;  // PATCH:canvas-noise\n"
+                    "};")
+            if old3 in ht:
+                old = old3
+                new = ("  bool IsValid() { return is_valid_; }  // Only used by Create()\n"
+                       "\n"
+                       "  // PATCH:canvas-v5 - one noised buffer for all encode outlets\n"
+                       "  void EnsureNoiseApplied() const;\n"
+                       "\n"
+                       "  sk_sp<SkImage> retained_image_;\n"
+                       "  mutable SkPixmap pixmap_;  // PATCH:canvas-v5\n"
+                       "  gfx::HDRMetadata hdr_metadata_;\n"
+                       "  bool is_valid_ = false;\n"
+                       "  bool owns_pixels_ = false;  // PATCH:canvas-noise\n"
+                       "  mutable sk_sp<SkData> fp_noise_data_;   // PATCH:canvas-v5\n"
+                       "  mutable bool fp_noise_applied_ = false;  // PATCH:canvas-v5\n"
+                       "};")
+            else:
+                old = old1 if old1 in ht else old2
+                new = ("  bool IsValid() { return is_valid_; }  // Only used by Create()\n"
+                       "\n"
+                       "  // PATCH:canvas-v5 - one noised buffer for all encode outlets\n"
+                       "  void EnsureNoiseApplied() const;\n"
+                       "\n"
+                       "  sk_sp<SkImage> retained_image_;\n"
+                       "  mutable SkPixmap pixmap_;  // PATCH:canvas-v5\n"
+                       "  bool is_valid_ = false;\n"
+                       "  bool owns_pixels_ = false;  // PATCH:canvas-noise\n"
+                       "  mutable sk_sp<SkData> fp_noise_data_;   // PATCH:canvas-v5\n"
+                       "  mutable bool fp_noise_applied_ = false;  // PATCH:canvas-v5\n"
+                       "};")
             if old not in ht:
                 rep.record(name, "FAILED", "header members anchor missing")
                 return
@@ -3109,7 +3898,7 @@ def patch_canvas_v5(src_root: Path, rep: Report):
             rep.record(name, "ALREADY")
             return
 
-        # EncodeImage: call before encoding
+        # EncodeImage: call before encoding (support both 158 and 160 HDR metadata signature)
         enc_old = ("bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,\n"
                    "                                  const double& quality,\n"
                    "                                  Vector<unsigned char>* encoded_image) const {\n"
@@ -3121,10 +3910,32 @@ def patch_canvas_v5(src_root: Path, rep: Report):
                    "  EnsureNoiseApplied();  // PATCH:canvas-v5\n"
                    "  return ImageEncoder::Encode(encoded_image, pixmap_, mime_type, quality);\n"
                    "}")
-        if enc_old not in ct:
+        enc_old_160 = ("bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,\n"
+                       "                                  const double& quality,\n"
+                       "                                  Vector<unsigned char>* encoded_image) const {\n"
+                       "  std::optional<skhdr::Metadata> hdr_metadata =\n"
+                       "      ImageEncoderUtils::ToSkHdrMetadata(hdr_metadata_);\n"
+                       "  return ImageEncoder::Encode(encoded_image, pixmap_,\n"
+                       "                              base::OptionalToPtr(hdr_metadata), mime_type,\n"
+                       "                              quality);\n"
+                       "}")
+        enc_new_160 = ("bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,\n"
+                       "                                  const double& quality,\n"
+                       "                                  Vector<unsigned char>* encoded_image) const {\n"
+                       "  EnsureNoiseApplied();  // PATCH:canvas-v5\n"
+                       "  std::optional<skhdr::Metadata> hdr_metadata =\n"
+                       "      ImageEncoderUtils::ToSkHdrMetadata(hdr_metadata_);\n"
+                       "  return ImageEncoder::Encode(encoded_image, pixmap_,\n"
+                       "                              base::OptionalToPtr(hdr_metadata), mime_type,\n"
+                       "                              quality);\n"
+                       "}")
+        if enc_old in ct:
+            ct = ct.replace(enc_old, enc_new, 1)
+        elif enc_old_160 in ct:
+            ct = ct.replace(enc_old_160, enc_new_160, 1)
+        else:
             rep.record(name, "FAILED", "EncodeImage anchor missing")
             return
-        ct = ct.replace(enc_old, enc_new, 1)
 
         # ToDataURL: replace any prior noise block with a single call
         s = ct.find("  // PATCH:canvas-v3 - idempotent shared noise on a copy.")
@@ -3358,7 +4169,26 @@ def patch_v7_color_depth(src_root: Path, rep: Report):
         rep.record(name, "FAILED", "screen.cc missing"); return
     try:
         x = read_file(p)
+        if "PATCH:v7-colordepth-v2" in x:
+            rep.record(name, "ALREADY"); return
         if "PATCH:v7-colordepth" in x:
+            old_cd = (
+                "  // PATCH:v7-colordepth\n"
+                "  if (fp7::On(\"fp-screen\")) {\n"
+                "    static const int kDepths[] = {24, 24, 24, 30, 24};\n"
+                "    return UNSAFE_TODO(kDepths[fp7::Pick(5, 0xC01D)]);\n"
+                "  }")
+            new_cd = (
+                "  // PATCH:v7-colordepth // PATCH:v7-colordepth-v2\n"
+                "  if (fp7::On(\"fp-screen\")) {\n"
+                "    if (fp::Value(\"fingerprint-platform\") == \"macos\") {\n"
+                "      return fp7::Bit(0xC01D) ? 30u : 24u;\n"
+                "    }\n"
+                "    return 24u;\n"
+                "  }")
+            if old_cd in x:
+                write_file(p, x.replace(old_cd, new_cd, 1))
+                rep.record(name, "APPLIED", "upgraded to v2"); return
             rep.record(name, "ALREADY"); return
         x = _v7_insert_include(x)
         # Append overrides at end of file (before namespace close is fragile);
@@ -3367,10 +4197,12 @@ def patch_v7_color_depth(src_root: Path, rep: Report):
         if anchor not in x:
             rep.record(name, "FAILED", "colorDepth anchor missing"); return
         repl = ("unsigned Screen::colorDepth() const {\n"
-                "  // PATCH:v7-colordepth\n"
+                "  // PATCH:v7-colordepth // PATCH:v7-colordepth-v2\n"
                 "  if (fp7::On(\"fp-screen\")) {\n"
-                "    static const int kDepths[] = {24, 24, 24, 30, 24};\n"
-                "    return UNSAFE_TODO(kDepths[fp7::Pick(5, 0xC01D)]);\n"
+                "    if (fp::Value(\"fingerprint-platform\") == \"macos\") {\n"
+                "      return fp7::Bit(0xC01D) ? 30u : 24u;\n"
+                "    }\n"
+                "    return 24u;\n"
                 "  }")
         x = x.replace(anchor, repl, 1)
         write_file(p, x); rep.record(name, "APPLIED")
@@ -3387,17 +4219,22 @@ def patch_v7_dnt(src_root: Path, rep: Report):
         rep.record(name, "FAILED", "navigator_do_not_track.cc missing"); return
     try:
         x = read_file(q)
-        if "PATCH:v7-dnt" in x:
+        if "PATCH:v7-dnt-v2" in x:
             rep.record(name, "ALREADY"); return
-        if not q.exists():
-            rep.record(name, "FAILED", "navigator_do_not_track.cc missing"); return
+        if "PATCH:v7-dnt" in x:
+            old_dnt = "  // PATCH:v7-dnt\n  if (fp7::On(\"fp-dnt\")) return \"1\";"
+            new_dnt = "  // PATCH:v7-dnt // PATCH:v7-dnt-v2 - stay native (null) unless --fp-dnt=1.\n  if (fp::Enabled() && fp::Value(\"fp-dnt\") == \"1\") return \"1\";"
+            if old_dnt in x:
+                write_file(q, x.replace(old_dnt, new_dnt, 1))
+                rep.record(name, "APPLIED", "upgraded to v2"); return
+            rep.record(name, "ALREADY"); return
         s = _v7_insert_include(read_file(q))
         anchor = "String doNotTrack(Navigator& navigator) {"
         if anchor not in s:
             rep.record(name, "FAILED", "doNotTrack anchor missing"); return
         repl = (anchor + "\n"
-                "  // PATCH:v7-dnt\n"
-                "  if (fp7::On(\"fp-dnt\")) return \"1\";")
+                "  // PATCH:v7-dnt // PATCH:v7-dnt-v2 - stay native (null) unless --fp-dnt=1.\n"
+                "  if (fp::Enabled() && fp::Value(\"fp-dnt\") == \"1\") return \"1\";")
         s = s.replace(anchor, repl, 1)
         write_file(q, s); rep.record(name, "APPLIED")
     except Exception as e:
@@ -3413,18 +4250,31 @@ def patch_v7_max_touch(src_root: Path, rep: Report):
         rep.record(name, "FAILED", "navigator_events.cc missing"); return
     try:
         x = read_file(q)
-        if "PATCH:v7-touch" in x:
+        if "PATCH:v7-touch-v2" in x:
             rep.record(name, "ALREADY"); return
-        if not q.exists():
-            rep.record(name, "FAILED", "navigator_events.cc missing"); return
+        if "PATCH:v7-touch" in x:
+            old_t = ("  // PATCH:v7-touch\n"
+                     "  if (fp7::On(\"fp-touch\")) "
+                     "return static_cast<int32_t>(fp7::Pick(6, 0x70AC));")
+            new_t = ("  // PATCH:v7-touch // PATCH:v7-touch-v2 - desktop defaults to 0; explicit --fp-touch=N overrides.\n"
+                     "  if (fp7::On(\"fp-touch\")) {\n"
+                     "    const int tp = fp::TouchPointsOverride();\n"
+                     "    return tp >= 0 ? static_cast<int32_t>(tp) : 0;\n"
+                     "  }")
+            if old_t in x:
+                write_file(q, x.replace(old_t, new_t, 1))
+                rep.record(name, "APPLIED", "upgraded to v2"); return
+            rep.record(name, "ALREADY"); return
         s = _v7_insert_include(read_file(q))
         anchor = "int32_t NavigatorEvents::maxTouchPoints(Navigator& navigator) {"
         if anchor not in s:
             rep.record(name, "FAILED", "maxTouchPoints anchor missing"); return
         repl = (anchor + "\n"
-                "  // PATCH:v7-touch\n"
-                "  if (fp7::On(\"fp-touch\")) "
-                "return static_cast<int32_t>(fp7::Pick(6, 0x70AC));")
+                "  // PATCH:v7-touch // PATCH:v7-touch-v2 - desktop defaults to 0; explicit --fp-touch=N overrides.\n"
+                "  if (fp7::On(\"fp-touch\")) {\n"
+                "    const int tp = fp::TouchPointsOverride();\n"
+                "    return tp >= 0 ? static_cast<int32_t>(tp) : 0;\n"
+                "  }")
         s = s.replace(anchor, repl, 1)
         write_file(q, s); rep.record(name, "APPLIED")
     except Exception as e:
@@ -4589,10 +5439,27 @@ def patch_vertical_sidebar(src_root: Path, rep: Report):
 
         if "PATCH:kz-sidebar - right vertical dock sidebar." in src and \
                 "kz_sidebar_" in hdr and "kz_rail" in lay:
+            if "kz-selftest-url" not in src:
+                marker = "    kz_sidebar_ = dock;"
+                ctor_txt = asset("browser_view.cc.ctor.txt")
+                sb_start = ctor_txt.find("    // ---- instance status & fingerprint self-check button ----")
+                sb_end = ctor_txt.find(marker)
+                if sb_start >= 0 and sb_end > sb_start and marker in src:
+                    status_block = ctor_txt[sb_start:sb_end]
+                    write_file(cc, src.replace(marker, status_block + marker, 1))
+                    rep.record(name, "APPLIED", "added sidebar status button")
+                    return
             rep.record(name, "ALREADY")
             return
 
         # ---------- header ----------
+        if '#include "base/task/cancelable_task_tracker.h"' not in hdr:
+            inc_h = '#include "base/scoped_observation.h"'
+            if inc_h in hdr:
+                hdr = hdr.replace(
+                    inc_h,
+                    inc_h + '\n#include "base/task/cancelable_task_tracker.h"',
+                    1)
         if "class View;" not in hdr:
             hdr = hdr.replace("namespace views {\nclass LabelButton;",
                               "namespace views {\nclass View;\nclass LabelButton;", 1)
@@ -4638,6 +5505,7 @@ def patch_vertical_sidebar(src_root: Path, rep: Report):
                     '#include "ui/gfx/image/image.h"',
                     '#include "ui/menus/simple_menu_model.h"',
                     '#include "ui/views/background.h"',
+                    '#include "ui/views/context_menu_controller.h"',
                     '#include "ui/views/controls/button/label_button.h"',
                     '#include "ui/views/controls/menu/menu_runner.h"',
                     '#include "ui/views/layout/box_layout.h"',

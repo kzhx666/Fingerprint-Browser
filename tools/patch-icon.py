@@ -168,14 +168,14 @@ def find_group(pe, key=None):
 
 
 def group_entries(pe, off, size):
-    """解析 GRPICONDIR，返回 [(nID, bytesInRes), ...]"""
+    """解析 GRPICONDIR，返回 [(nID, bytesInRes, width, bpp), ...]"""
     data = pe.get_data(off, size)
     _r, _t, cnt = struct.unpack_from("<HHH", data, 0)
     out = []
     for i in range(cnt):
         base = 6 + i * 14
-        _w, _h, _c, _r2, _p, _b, bir, nid = struct.unpack_from("<BBBBHHIH", data, base)
-        out.append((nid, bir))
+        w, h, _c, _r2, _p, bpp, bir, nid = struct.unpack_from("<BBBBHHIH", data, base)
+        out.append((nid, bir, 256 if w == 0 else w, bpp or 32))
     return out
 
 
@@ -210,16 +210,11 @@ def patch_file(path: str, group_id, label: str):
     print("  组里有 %d 张图" % len(entries))
 
     icons = icon_data_offsets(pe)
-    images = build_images()
-
-    if len(entries) != len(images):
-        pe.close()
-        raise RuntimeError("组内图数 %d 与预期 %d 不符" % (len(entries), len(images)))
 
     raw = bytearray(open(path, "rb").read())
     orig_len = len(raw)
 
-    for (nid, bir), (size, bpp, slot, data) in zip(entries, images):
+    for nid, bir, size, bpp in entries:
         if nid not in icons:
             pe.close()
             raise RuntimeError("RT_ICON %s 不存在" % nid)
@@ -228,14 +223,25 @@ def patch_file(path: str, group_id, label: str):
             pe.close()
             raise RuntimeError("RT_ICON %s 偏移 0x%X + %d 超出文件大小 %d"
                                % (nid, off, dsize, len(raw)))
-        if dsize != slot:
-            print("  ! RT_ICON %s 实际 %d 字节，预期 %d，按实际长度写" % (nid, dsize, slot))
-        n = min(len(data), dsize)
-        raw[off:off + n] = data[:n]
-        # 剩余补零
-        if n < dsize:
-            raw[off + n:off + dsize] = b"\x00" * (dsize - n)
-        print("    RT_ICON %-3s @0x%08X  %d 字节" % (nid, off, dsize))
+        is_png = bytes(raw[off:off + 4]) == b"\x89PNG"
+        img = load_icon(size) if os.path.exists(os.path.join(ICON_DIR, "icon-%d.png" % size)) \
+            else load_icon(256).resize((size, size), Image.LANCZOS)
+        if is_png or size == 256:
+            data = png_bytes(img, dsize)
+        elif bpp == 8:
+            data = dib_8bpp(img)
+        else:
+            data = dib_32bpp(img)
+        if len(data) > dsize:
+            pe.close()
+            raise RuntimeError("%dx%d %dbpp 需要 %d 字节，槽位只有 %d"
+                               % (size, size, bpp, len(data), dsize))
+        raw[off:off + len(data)] = data
+        if len(data) < dsize:
+            raw[off + len(data):off + dsize] = b"\x00" * (dsize - len(data))
+        print("    RT_ICON %-3s %3dx%-3d %2dbpp %-3s @0x%08X  %6d/%6d 字节"
+              % (nid, size, size, bpp, "PNG" if is_png or size == 256 else "DIB",
+                 off, len(data), dsize))
 
     pe.close()
 

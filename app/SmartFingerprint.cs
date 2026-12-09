@@ -18,7 +18,7 @@ public static class SmartFingerprint
         public string UaPlatformArch = "x86";
         public string NavigatorPlatform = "Win32";
         public int Cores = 8;
-        public int MemoryGb = 16;
+        public int MemoryGb = 8; // W3C Device Memory spec caps real Chrome at 8 GB
         public int ScreenWidth = 1920;
         public int ScreenHeight = 1080;
         public double Dpr = 1.0;
@@ -27,70 +27,70 @@ public static class SmartFingerprint
         public string Fonts = "";
     }
 
-    // 真实 Windows 11 / 10 预设库
+    // 真实 Windows 11 / 10 预设库 (navigator.deviceMemory 严格遵循 W3C 规范上限 8GB)
     static readonly HardwarePreset[] WindowsPresets = {
         new() {
-            Platform = "windows", OsVersion = "15.0.0", UaPlatform = "Windows", NavigatorPlatform = "Win32",
-            Cores = 8, MemoryGb = 16, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.0,
-            WebGlVendor = "Intel Inc.", WebGlRenderer = "Intel(R) UHD Graphics 630"
-        },
-        new() {
-            Platform = "windows", OsVersion = "15.0.0", UaPlatform = "Windows", NavigatorPlatform = "Win32",
-            Cores = 12, MemoryGb = 16, ScreenWidth = 2560, ScreenHeight = 1440, Dpr = 1.25,
-            WebGlVendor = "NVIDIA Corporation", WebGlRenderer = "NVIDIA GeForce RTX 3060/PCIe/SSE2"
+            Platform = "windows", OsVersion = "10.0.0", UaPlatform = "Windows", NavigatorPlatform = "Win32",
+            Cores = 8, MemoryGb = 8, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.0,
+            WebGlVendor = "Google Inc. (Intel)", WebGlRenderer = "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"
         },
         new() {
             Platform = "windows", OsVersion = "10.0.0", UaPlatform = "Windows", NavigatorPlatform = "Win32",
-            Cores = 16, MemoryGb = 32, ScreenWidth = 2560, ScreenHeight = 1440, Dpr = 1.0,
-            WebGlVendor = "NVIDIA Corporation", WebGlRenderer = "NVIDIA GeForce RTX 4070/PCIe/SSE2"
+            Cores = 12, MemoryGb = 8, ScreenWidth = 2560, ScreenHeight = 1440, Dpr = 1.25,
+            WebGlVendor = "Google Inc. (NVIDIA)", WebGlRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)"
         },
         new() {
             Platform = "windows", OsVersion = "10.0.0", UaPlatform = "Windows", NavigatorPlatform = "Win32",
-            Cores = 8, MemoryGb = 16, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.25,
-            WebGlVendor = "Google Inc. (Intel)", WebGlRenderer = "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0)"
+            Cores = 16, MemoryGb = 8, ScreenWidth = 2560, ScreenHeight = 1440, Dpr = 1.0,
+            WebGlVendor = "Google Inc. (AMD)", WebGlRenderer = "ANGLE (AMD, AMD Radeon RX 6600 Direct3D11 vs_5_0 ps_5_0, D3D11)"
         },
         new() {
             Platform = "windows", OsVersion = "10.0.0", UaPlatform = "Windows", NavigatorPlatform = "Win32",
-            Cores = 4, MemoryGb = 8, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.0,
-            WebGlVendor = "Google Inc. (Intel)", WebGlRenderer = "ANGLE (Intel, Intel(R) HD Graphics 620 Direct3D11 vs_5_0 ps_5_0)"
+            Cores = 8, MemoryGb = 8, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.25,
+            WebGlVendor = "Google Inc. (Intel)", WebGlRenderer = "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        new() {
+            Platform = "windows", OsVersion = "10.0.0", UaPlatform = "Windows", NavigatorPlatform = "Win32",
+            Cores = 4, MemoryGb = 4, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.0,
+            WebGlVendor = "Google Inc. (Intel)", WebGlRenderer = "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"
         }
     };
 
     // 真实 macOS 预设库 (Apple Silicon M系列 + Intel Mac)
     static readonly HardwarePreset[] MacPresets = {
         new() {
-            Platform = "macos", OsVersion = "14.5.0", UaPlatform = "macOS", NavigatorPlatform = "MacIntel",
-            Cores = 8, MemoryGb = 16, ScreenWidth = 1440, ScreenHeight = 900, Dpr = 2.0,
-            WebGlVendor = "Apple", WebGlRenderer = "Apple M1"
+            Platform = "macos", OsVersion = "14.5.0", UaPlatform = "macOS", UaPlatformArch = "arm", NavigatorPlatform = "MacIntel",
+            Cores = 8, MemoryGb = 8, ScreenWidth = 1440, ScreenHeight = 900, Dpr = 2.0,
+            WebGlVendor = "Google Inc. (Apple)", WebGlRenderer = "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)"
         },
         new() {
-            Platform = "macos", OsVersion = "14.5.0", UaPlatform = "macOS", NavigatorPlatform = "MacIntel",
-            Cores = 8, MemoryGb = 16, ScreenWidth = 1728, ScreenHeight = 1117, Dpr = 2.0,
-            WebGlVendor = "Apple", WebGlRenderer = "Apple M2"
+            Platform = "macos", OsVersion = "14.5.0", UaPlatform = "macOS", UaPlatformArch = "arm", NavigatorPlatform = "MacIntel",
+            Cores = 8, MemoryGb = 8, ScreenWidth = 1728, ScreenHeight = 1117, Dpr = 2.0,
+            WebGlVendor = "Google Inc. (Apple)", WebGlRenderer = "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
         },
         new() {
-            Platform = "macos", OsVersion = "15.0.0", UaPlatform = "macOS", NavigatorPlatform = "MacIntel",
-            Cores = 12, MemoryGb = 36, ScreenWidth = 1728, ScreenHeight = 1117, Dpr = 2.0,
-            WebGlVendor = "Apple", WebGlRenderer = "Apple M3 Pro"
+            Platform = "macos", OsVersion = "14.5.0", UaPlatform = "macOS", UaPlatformArch = "arm", NavigatorPlatform = "MacIntel",
+            Cores = 12, MemoryGb = 8, ScreenWidth = 1728, ScreenHeight = 1117, Dpr = 2.0,
+            WebGlVendor = "Google Inc. (Apple)", WebGlRenderer = "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
         },
         new() {
-            Platform = "macos", OsVersion = "13.6.0", UaPlatform = "macOS", NavigatorPlatform = "MacIntel",
-            Cores = 8, MemoryGb = 16, ScreenWidth = 1680, ScreenHeight = 1050, Dpr = 2.0,
-            WebGlVendor = "Intel Inc.", WebGlRenderer = "Intel Iris Plus Graphics 655"
+            Platform = "macos", OsVersion = "14.5.0", UaPlatform = "macOS", UaPlatformArch = "x86", NavigatorPlatform = "MacIntel",
+            Cores = 8, MemoryGb = 8, ScreenWidth = 1680, ScreenHeight = 1050, Dpr = 2.0,
+            WebGlVendor = "Google Inc. (Intel Inc.)", WebGlRenderer = "ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics 655, OpenGL 4.1)"
         }
     };
 
     // 真实 Linux 预设库
     static readonly HardwarePreset[] LinuxPresets = {
         new() {
-            Platform = "linux", OsVersion = "6.5.0", UaPlatform = "Linux", NavigatorPlatform = "Linux x86_64",
-            Cores = 8, MemoryGb = 16, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.0,
-            WebGlVendor = "Mesa", WebGlRenderer = "Mesa Intel(R) UHD Graphics 630 (CFL GT2)"
+            Platform = "linux", OsVersion = "", UaPlatform = "Linux", NavigatorPlatform = "Linux x86_64",
+            Cores = 8, MemoryGb = 8, ScreenWidth = 1920, ScreenHeight = 1080, Dpr = 1.0,
+            WebGlVendor = "Google Inc. (Intel)", WebGlRenderer = "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)"
         },
         new() {
-            Platform = "linux", OsVersion = "6.5.0", UaPlatform = "Linux", NavigatorPlatform = "Linux x86_64",
-            Cores = 16, MemoryGb = 32, ScreenWidth = 2560, ScreenHeight = 1440, Dpr = 1.0,
-            WebGlVendor = "AMD", WebGlRenderer = "AMD Radeon RX 6700 XT (radeonsi, navi22, LLVM 15.0.7, DRM 3.54)"
+            Platform = "linux", OsVersion = "", UaPlatform = "Linux", NavigatorPlatform = "Linux x86_64",
+            Cores = 16, MemoryGb = 8, ScreenWidth = 2560, ScreenHeight = 1440, Dpr = 1.0,
+            WebGlVendor = "Google Inc. (AMD)", WebGlRenderer = "ANGLE (AMD, AMD Radeon RX 6700 XT (radeonsi, navi22, LLVM 15.0.7, DRM 3.54), OpenGL 4.6)"
         }
     };
 
@@ -124,7 +124,9 @@ public static class SmartFingerprint
             fp_dpr = p.Dpr.ToString("0.##"),
             fp_canvas = "on",
             fp_webgl = p.WebGlRenderer.ToLowerInvariant().Contains("nvidia") ? "nvidia" :
-                       p.WebGlRenderer.ToLowerInvariant().Contains("apple") ? "apple" : "intel",
+                       p.WebGlRenderer.ToLowerInvariant().Contains("amd") || p.WebGlRenderer.ToLowerInvariant().Contains("radeon") ? "amd" :
+                       p.WebGlRenderer.ToLowerInvariant().Contains("apple") ? "apple" :
+                       p.WebGlRenderer.ToLowerInvariant().Contains("mesa") ? "mesa" : "intel",
             fp_audio = "on",
             webrtc = "strict"
         };

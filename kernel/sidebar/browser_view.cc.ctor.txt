@@ -118,5 +118,47 @@
     add_site->SetPreferredSize(gfx::Size(36, 32));
     add_site->SetTooltipText(u"\u628A\u5F53\u524D\u7F51\u9875\u6DFB\u52A0\u5230\u4FA7\u8FB9\u680F");
 
+    // ---- instance status & fingerprint self-check button ----
+    auto* status_btn = dock->AddChildView(std::make_unique<views::LabelButton>(
+        base::BindRepeating(
+            [](BrowserView* self) {
+              const base::CommandLine* cl =
+                  base::CommandLine::ForCurrentProcess();
+              std::string url = cl->GetSwitchValueASCII("kz-selftest-url");
+              if (url.empty()) {
+                url = "chrome://settings";
+              }
+              self->KzOpenSiteUrl(url);
+            },
+            base::Unretained(this)),
+        std::u16string()));
+    status_btn->SetImageModel(views::Button::STATE_NORMAL,
+                              ui::ImageModel::FromVectorIcon(
+                                  kGlobeIcon, ui::kColorIcon, 18));
+    status_btn->SetPreferredSize(gfx::Size(36, 32));
+    {
+      const base::CommandLine* cl = base::CommandLine::ForCurrentProcess();
+      std::u16string tip = u"\u5B9E\u4F8B\u72B6\u6001 / \u6307\u7EB9\u81EA\u68C0";
+      if (cl->HasSwitch("profile-name")) {
+#if BUILDFLAG(IS_WIN)
+        tip = u"\u5B9E\u4F8B: " +
+              base::WideToUTF16(cl->GetSwitchValueNative("profile-name"));
+#else
+        tip = u"\u5B9E\u4F8B: " +
+              base::UTF8ToUTF16(cl->GetSwitchValueNative("profile-name"));
+#endif
+      }
+      if (cl->HasSwitch("kz-exit-info")) {
+#if BUILDFLAG(IS_WIN)
+        tip += u" | " +
+               base::WideToUTF16(cl->GetSwitchValueNative("kz-exit-info"));
+#else
+        tip += u" | " +
+               base::UTF8ToUTF16(cl->GetSwitchValueNative("kz-exit-info"));
+#endif
+      }
+      status_btn->SetTooltipText(tip);
+    }
+
     kz_sidebar_ = dock;
   }

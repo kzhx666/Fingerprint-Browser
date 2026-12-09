@@ -237,11 +237,36 @@ def patch_parse(src_root: Path, rep):
     pristine_guard = ("  if (username_component.is_valid() || password_component.is_valid() ||\n"
                       "      hostname_component.is_empty()) {\n"
                       "    return ProxyServer();\n"
-                      "  }")
+                      "  }\n\n"
+                      "  std::string_view hostname =\n"
+                      "      host_and_port.substr(hostname_component.begin, hostname_component.len);")
+    pristine_guard_short = ("  if (username_component.is_valid() || password_component.is_valid() ||\n"
+                            "      hostname_component.is_empty()) {\n"
+                            "    return ProxyServer();\n"
+                            "  }")
+    new_no_hostname = """  // PATCH:v11-parse - keep the CLEAN host (so CanonicalizeHost passes)
+  // and carry credentials as explicit ProxyServer fields.
+  if (hostname_component.is_empty()) {
+    return ProxyServer();
+  }
+  std::string creds_user;
+  std::string creds_pass;
+  if (username_component.is_valid() || password_component.is_valid()) {
+    std::string_view u = username_component.is_nonempty()
+        ? host_and_port.substr(username_component.begin,
+                              username_component.len) : "";
+    std::string_view pw = password_component.is_nonempty()
+        ? host_and_port.substr(password_component.begin,
+                              password_component.len) : "";
+    creds_user = std::string(u);
+    creds_pass = std::string(pw);
+  }"""
     if PARSE_OLD in x:
         x = x.replace(PARSE_OLD, new, 1)
     elif pristine_guard in x:
         x = x.replace(pristine_guard, new, 1)
+    elif pristine_guard_short in x:
+        x = x.replace(pristine_guard_short, new_no_hostname, 1)
     else:
         _rec(rep, name, "FAILED", "parse guard anchor missing"); return
     # 末尾构造：把账密传进 ProxyServer
@@ -301,10 +326,13 @@ def patch_sp_h(src_root: Path, rep):
         _rec(rep, name, "FAILED", "ctor anchor"); return
     x = x.replace(a, b, 1)
     a2 = "  const NetworkTrafficAnnotationTag traffic_annotation_;" if False else None
-    # 找私有成员末尾
-    m = "  bool socks_v5_;\n"
-    if m in x:
-        x = x.replace(m, m + "  // PATCH:v11-sp\n  std::string username_;\n  std::string password_;\n", 1)
+    # 找私有成员末尾（放在 traffic_annotation_ 之后以匹配构造函数初始化顺序，避免 -Wreorder-ctor）
+    m_tail = "  NetworkTrafficAnnotationTag traffic_annotation_;\n"
+    m_old = "  bool socks_v5_;\n"
+    if m_tail in x:
+        x = x.replace(m_tail, m_tail + "  // PATCH:v11-sp\n  std::string username_;\n  std::string password_;\n", 1)
+    elif m_old in x:
+        x = x.replace(m_old, m_old + "  // PATCH:v11-sp\n  std::string username_;\n  std::string password_;\n", 1)
     if "#include <string>" not in x:
         x = x.replace("#include", "#include <string>\n#include", 1)
     _write(p, x); _rec(rep, name, "APPLIED")
@@ -375,9 +403,15 @@ def patch_socks5_h(src_root: Path, rep):
     if a not in x:
         _rec(rep, name, "FAILED", "ctor anchor"); return
     x = x.replace(a, b, 1)
+    a2_tail = "  NetworkTrafficAnnotationTag traffic_annotation_;"
     a2 = "  const HostPortPair destination_;"
-    if a2 in x:
-        x = x.replace(a2, a2 + "\n  // PATCH:v11-socks5\n  std::string auth_user_;\n  std::string auth_pass_;", 1)
+    members = ("\n  // PATCH:v11-socks5\n"
+               "  std::string auth_user_;\n"
+               "  std::string auth_pass_;")
+    if a2_tail in x:
+        x = x.replace(a2_tail, a2_tail + members, 1)
+    elif a2 in x:
+        x = x.replace(a2, a2 + members, 1)
     if "#include <string>" not in x:
         x = x.replace("#include", "#include <string>\n#include", 1)
     _write(p, x); _rec(rep, name, "APPLIED")
@@ -434,12 +468,8 @@ def patch_socks5_cc(src_root: Path, rep):
           "        base::MakeRefCounted<WrappedIOBuffer>(kSOCKS5GreetWriteData);")
     wb = ("    // PATCH:v11-socks5\n"
           "    auto greet_buffer = HasAuth()\n"
-          "        ? base::MakeRefCounted<WrappedIOBuffer>(\n"
-          "              const_cast<uint8_t*>(kSOCKS5GreetWriteAuth.data()),\n"
-          "              kSOCKS5GreetWriteAuth.size())\n"
-          "        : base::MakeRefCounted<WrappedIOBuffer>(\n"
-          "              const_cast<uint8_t*>(kSOCKS5GreetWriteData.data()),\n"
-          "              kSOCKS5GreetWriteData.size());")
+          "        ? base::MakeRefCounted<WrappedIOBuffer>(kSOCKS5GreetWriteAuth)\n"
+          "        : base::MakeRefCounted<WrappedIOBuffer>(kSOCKS5GreetWriteData);")
     if wa not in x:
         _rec(rep, name, "FAILED", "greet write anchor"); return
     x = x.replace(wa, wb, 1)
@@ -465,10 +495,10 @@ def patch_socks5_cc(src_root: Path, rep):
             "  buf.insert(buf.end(), auth_user_.begin(), auth_user_.end());\n"
             "  buf.push_back(static_cast<uint8_t>(auth_pass_.size() & 0xFF));\n"
             "  buf.insert(buf.end(), auth_pass_.begin(), auth_pass_.end());\n"
-            "  auth_buf_ = base::MakeRefCounted<IOBufferWithSize>(buf.size());\n"
-            "  std::copy(buf.begin(), buf.end(), auth_buf_->data());\n"
+            "  auto auth_buf = base::MakeRefCounted<IOBufferWithSize>(buf.size());\n"
+            "  std::copy(buf.begin(), buf.end(), auth_buf->data());\n"
             "  write_buf_ = base::MakeRefCounted<DrainableIOBuffer>(\n"
-            "      auth_buf_, auth_buf_->size());\n"
+            "      std::move(auth_buf), buf.size());\n"
             "}\n")
     x = x.replace("}  // namespace net", impl + "}  // namespace net", 1)
     _write(p, x); _rec(rep, name, "APPLIED")

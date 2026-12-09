@@ -38,7 +38,7 @@ import socketserver
 from pathlib import Path
 
 SEED_TABLE_CORES = [4, 8, 12, 16, 24]
-SEED_TABLE_RAM = [4.0, 8.0, 16.0, 32.0]
+SEED_TABLE_RAM = [2.0, 4.0, 8.0, 8.0]
 SEED_TABLE_W = [1920, 2560, 1600, 1366, 3840]
 SEED_TABLE_H = [1080, 1440, 900, 768, 2160]
 SEED_TABLE_DPR = [1.0, 1.25, 1.5, 1.0, 2.0]

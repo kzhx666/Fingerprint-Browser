@@ -89,14 +89,20 @@ public partial class MainWindow : Window
         foreach (var name in source)
         {
             var p = Store.LoadProfile(name);
-            if (!string.IsNullOrEmpty(_filter))
-            {
-                var hay = $"{name} {p.tags} {p.platform} {p.timezone} {p.seed}".ToLowerInvariant();
-                if (!hay.Contains(_filter)) continue;
-            }
-
             var dataDir = Paths.DataDir(name).TrimEnd('\\');
             var isRunning = running.ContainsKey(dataDir);
+            if (!string.IsNullOrEmpty(_filter))
+            {
+                if (_filter == "运行中")
+                {
+                    if (!isRunning) continue;
+                }
+                else
+                {
+                    var hay = $"{name} {p.tags} {p.platform} {p.timezone} {p.region} {p.seed}".ToLowerInvariant();
+                    if (!hay.Contains(_filter)) continue;
+                }
+            }
 
             var isMaster = string.Equals(p.role, "master", StringComparison.OrdinalIgnoreCase);
             items.Add(new InstanceRow
@@ -732,7 +738,7 @@ public partial class MainWindow : Window
                         MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
-    // ---------------------------------------------------------------- 指纹一致性
+    // ---------------------------------------------------------------- 指纹冲突诊断 (调用 FingerprintDiagnostic)
 
     void MenuConsistency_Click(object sender, RoutedEventArgs e)
     {
@@ -740,63 +746,33 @@ public partial class MainWindow : Window
         if (sel is null) return;
         var p = Store.LoadProfile(sel.Name);
 
-        var oks = new List<string>();
-
-        // 1. 语言
-        var lang = p.lang ?? "";
-        if (lang.Length > 0)
+        string BuildReportText(Profile prof, out FingerprintDiagnostic.DiagnosticReport d)
         {
-            var first = Fingerprint.PlainLang(lang).Split(',')[0].Trim();
-            oks.Add($"语言：已配置 --lang={first}（Intl.DateTimeFormat/NumberFormat locale 与 navigator.language 均为 {first}，无冲突）");
-        }
-        else
-        {
-            oks.Add("语言：跟随宿主系统（未覆盖）");
-        }
-
-        // 2. Canvas
-        var canvas = p.fp_canvas ?? "on";
-        if (canvas == "off")
-        {
-            oks.Add("Canvas：当前设为 off（使用显卡原生渲染输出，无扰动，无篡改痕迹）");
-        }
-        else
-        {
-            oks.Add("Canvas：v3 幂等内容寻址噪声已生效（toDataURL 与 getImageData roundtrip 完全一致，无篡改扣分，且每个 seed 的 hash 互不相同）");
+            d = FingerprintDiagnostic.Diagnose(prof);
+            var sb = new StringBuilder();
+            sb.AppendLine($"实例：{sel.Name}  |  平台：{prof.platform}  |  Seed：{prof.seed}");
+            sb.AppendLine($"风险评分：{d.RiskScore} / 100  |  判定：{(d.Passed ? "✓ 通过" : "⚠ 存在冲突")}");
+            sb.AppendLine("--------------------------------------------------");
+            foreach (var it in d.Items)
+            {
+                var icon = it.Level == "error" ? "✗ [高危]" : it.Level == "warning" ? "⚠ [警告]" : "✓ [正常]";
+                sb.AppendLine($"{icon} {it.Title}");
+                sb.AppendLine($"   说明：{it.Detail}");
+                if (!string.IsNullOrEmpty(it.Suggestion))
+                    sb.AppendLine($"   建议：{it.Suggestion}");
+                sb.AppendLine();
+            }
+            sb.AppendLine($"CDP 端口：{Fingerprint.CdpPortFor(sel.Name, prof)}  |  国内直连分流：{(prof.cnBypass && !prof.killSwitch ? "开启" : "关闭(全代理)")}");
+            return sb.ToString();
         }
 
-        // 3. 操作系统
-        var platform = p.platform ?? "windows";
-        if (platform == "windows")
-        {
-            oks.Add("操作系统：UA 为 Windows NT 10.0，UA-CH platformVersion 为 10.0.0（版本完全匹配，无系统不符扣分）");
-        }
-        else
-        {
-            oks.Add($"操作系统：platform={platform}（已配置对应平台标识）");
-        }
-
-        // 4. WebGL 与 WebGPU
-        var webgl = p.fp_webgl ?? "(跟随 seed)";
-        oks.Add($"WebGL / WebGPU：v3 统一 GPU 身份已生效（WebGL UNMASKED_* 与 WebGPU adapter.info 保持同厂商架构，无跨 API 冲突）");
-
-        var sb = new StringBuilder();
-        sb.AppendLine($"实例：{sel.Name}");
-        sb.AppendLine();
-        sb.AppendLine("✓ 指纹一致性检测全部通过 (v3 内核)");
-        foreach (var s in oks) sb.AppendLine("  · " + s);
-        sb.AppendLine();
-        sb.AppendLine("—— 判定依据 ——");
-        sb.AppendLine("第三方指纹站（如 BrowserScan 等）通过交叉比对多个对外 API 判定伪装：");
-        sb.AppendLine("1. 网页语言 vs 宿主系统语言：--lang 与 --accept-lang 同时传入，Intl locale 与 navigator.language 严格一致。");
-        sb.AppendLine("2. Canvas 篡改：v3 内核在导出边界使用幂等算法，且避开半透明像素的预乘舍入，使 getImageData -> putImageData -> toDataURL 与直接 toDataURL 完全吻合，同时不同 seed 仍产生不同指纹。");
-        sb.AppendLine("3. 操作系统不同：UA-CH platformVersion 与 User-Agent 的 Windows NT 10.0 严格对齐为 10.0.0。");
-        sb.AppendLine("4. WebGL 异常：WebGL 与 WebGPU 使用同一套显卡身份表，不再出现 WebGL 报 Intel 而 WebGPU 报真实显卡的矛盾。");
+        var reportText = BuildReportText(p, out var diag);
+        TxtHealthReport.Text = reportText;
 
         var win = new Window
         {
-            Title = "指纹一致性检查 (v3 内核)",
-            Width = 720,
+            Title = $"指纹冲突诊断 · {sel.Name} (风险分 {diag.RiskScore})",
+            Width = 740,
             Height = 540,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = this,
@@ -811,7 +787,7 @@ public partial class MainWindow : Window
 
         var title = new TextBlock
         {
-            Text = "指纹自洽性状态 (v3 纯内核加固)",
+            Text = diag.Passed ? $"✓ 指纹冲突诊断通过 (风险分 {diag.RiskScore})" : $"⚠ 检测到指纹冲突 (风险分 {diag.RiskScore})",
             FontSize = 16,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 12)
@@ -821,7 +797,7 @@ public partial class MainWindow : Window
 
         var tb = new TextBox
         {
-            Text = sb.ToString(),
+            Text = reportText,
             IsReadOnly = true,
             TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -835,18 +811,52 @@ public partial class MainWindow : Window
         System.Windows.Controls.Grid.SetRow(tb, 1);
         root.Children.Add(tb);
 
+        var btnBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        if (diag.RiskScore > 0)
+        {
+            var autoFixBtn = new Button
+            {
+                Content = "一键修复冲突",
+                Style = (Style)Application.Current.Resources["BtnSubtle"],
+                MinWidth = 110,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            autoFixBtn.Click += (_, _) =>
+            {
+                var fixes = FingerprintDiagnostic.AutoFix(p);
+                if (fixes.Count == 0)
+                {
+                    MessageBox.Show("当前仅剩需手动调整的项（例如代理出口节点国家匹配）。", "指纹冲突诊断");
+                    return;
+                }
+                Store.SaveProfile(sel.Name, p);
+                RefreshList();
+                var nextText = BuildReportText(p, out var nextDiag);
+                tb.Text = "✓ 已执行自动修复：\n• " + string.Join("\n• ", fixes) + "\n\n" + nextText;
+                TxtHealthReport.Text = nextText;
+                title.Text = nextDiag.Passed ? $"✓ 指纹冲突诊断通过 (风险分 {nextDiag.RiskScore})" : $"⚠ 仍有待处理项 (风险分 {nextDiag.RiskScore})";
+                win.Title = $"指纹冲突诊断 · {sel.Name} (风险分 {nextDiag.RiskScore})";
+                SetStatus($"已自动修复 {sel.Name} 的 {fixes.Count} 项指纹冲突");
+            };
+            btnBar.Children.Add(autoFixBtn);
+        }
+
         var close = new Button
         {
             Content = "确定",
             Style = (Style)Application.Current.Resources["BtnPrimary"],
             MinWidth = 90,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 12, 0, 0),
             IsCancel = true
         };
         close.Click += (_, _) => win.Close();
-        System.Windows.Controls.Grid.SetRow(close, 2);
-        root.Children.Add(close);
+        btnBar.Children.Add(close);
+        System.Windows.Controls.Grid.SetRow(btnBar, 2);
+        root.Children.Add(btnBar);
 
         win.Content = root;
         win.ShowDialog();
@@ -1425,7 +1435,8 @@ public partial class MainWindow : Window
         }
         catch { }
         var n = Selected?.Name ?? Store.ListInstances().FirstOrDefault() ?? "默认环境";
-        TxtSnippet.Text = FrameworkConnector.GetConnectionInfo(n).PlaywrightPython;
+        var cPort = Fingerprint.CdpPortFor(n, Store.LoadProfile(n));
+        TxtSnippet.Text = FrameworkConnector.GetConnectionInfo(n, cPort).PlaywrightPython;
     }
 
     void RefreshProxyPool()
@@ -1443,7 +1454,16 @@ public partial class MainWindow : Window
         var names = Store.ListInstances();
         CmbSyncMaster.ItemsSource = names;
         if (CmbSyncMaster.SelectedIndex < 0 && names.Count > 0) CmbSyncMaster.SelectedIndex = 0;
-        ListSyncSlaves.ItemsSource = names.Select(n => new CheckBox { Content = n, IsChecked = true }).ToList();
+        var checks = new List<CheckBox>();
+        foreach (var n in names)
+        {
+            var cb = new CheckBox { Content = n, IsChecked = true };
+            var inst = n;
+            cb.Checked += (_, _) => ActionSynchronizer.ToggleExcludeSlave(inst, false);
+            cb.Unchecked += (_, _) => ActionSynchronizer.ToggleExcludeSlave(inst, true);
+            checks.Add(cb);
+        }
+        ListSyncSlaves.ItemsSource = checks;
     }
 
     // 智能指纹生成 (Smart Fingerprint Generator)
@@ -1540,25 +1560,24 @@ public partial class MainWindow : Window
         MessageBox.Show($"已自动为 {n} 个环境分配代理节点。", "自动分配代理");
     }
 
-    // 同步器控制
+    // 同步器控制（使用各实例真实 CDP 端口与 Win32 窗口句柄）
     void BtnSyncStart_Click(object sender, RoutedEventArgs e)
     {
         var master = CmbSyncMaster.SelectedItem?.ToString();
         if (string.IsNullOrEmpty(master)) { MessageBox.Show("请选择主控窗口", "同步器"); return; }
         SetStatus($"正在连接主控窗口 {master}…");
-        // 获取所有从属
+        var masterPort = Fingerprint.CdpPortFor(master, Store.LoadProfile(master));
         var slaves = new Dictionary<string, int>();
-        int mockPort = 9811;
         foreach (var it in ListSyncSlaves.Items)
         {
             if (it is CheckBox cb && cb.IsChecked == true && cb.Content is string sName && sName != master)
             {
-                slaves[sName] = ++mockPort;
+                slaves[sName] = Fingerprint.CdpPortFor(sName, Store.LoadProfile(sName));
             }
         }
         _ = Task.Run(async () =>
         {
-            var (ok, msg) = await ActionSynchronizer.StartSyncAsync(master, 9810, slaves);
+            var (ok, msg) = await ActionSynchronizer.StartSyncAsync(master, masterPort, slaves);
             Dispatcher.Invoke(() => {
                 SetStatus(msg);
                 MessageBox.Show(msg, "操作同步器");
@@ -1657,6 +1676,503 @@ public partial class MainWindow : Window
             Clipboard.SetText(TxtApiToken.Text);
             SetStatus("已复制 API 令牌到剪贴板");
         }
+    }
+
+    void BtnOpenScriptsDir_Click(object sender, RoutedEventArgs e)
+    {
+        UserscriptManager.ListScripts();
+        Process.Start("explorer.exe", UserscriptManager.ScriptsDir);
+    }
+
+    // ---- Cookie 管理中心 (多行可视化导入/导出/文件读写，通过 CDP 与运行中实例实时互通) ----
+    void MenuCookieManager_Click(object sender, RoutedEventArgs e)
+    {
+        var n = NeedSelection();
+        if (n is null) return;
+        var p = Store.LoadProfile(n);
+        var port = Fingerprint.CdpPortFor(n, p);
+
+        var win = new Window
+        {
+            Title = $"Cookie 管理中心 · {n} (CDP:{port})",
+            Width = 760,
+            Height = 560,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            Background = (Brush)Application.Current.Resources["B_Bg"],
+            FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"]
+        };
+        var root = new Grid { Margin = new Thickness(16) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var hint = new TextBlock
+        {
+            Text = $"支持粘贴或导入 JSON 数组 / Netscape 格式 Cookie，也可直接从运行中实例导出（目标端口 {port}）：",
+            Foreground = (Brush)Application.Current.Resources["B_TextMuted"],
+            Margin = new Thickness(0, 0, 0, 10),
+            TextWrapping = TextWrapping.Wrap
+        };
+        System.Windows.Controls.Grid.SetRow(hint, 0);
+        root.Children.Add(hint);
+
+        var editor = new TextBox
+        {
+            AcceptsReturn = true,
+            AcceptsTab = true,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            FontFamily = new FontFamily("Consolas, Microsoft YaHei"),
+            FontSize = 12,
+            Padding = new Thickness(10),
+            Background = (Brush)Application.Current.Resources["B_Card"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+            BorderBrush = (Brush)Application.Current.Resources["B_Line"]
+        };
+        System.Windows.Controls.Grid.SetRow(editor, 1);
+        root.Children.Add(editor);
+
+        var bar = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var leftBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+
+        var btnFromFile = new Button { Content = "从文件读取…", Style = (Style)Application.Current.Resources["BtnSubtle"], Margin = new Thickness(0, 0, 8, 0) };
+        btnFromFile.Click += (_, _) =>
+        {
+            var ofd = new Microsoft.Win32.OpenFileDialog { Filter = "Cookie 文件 (*.json;*.txt)|*.json;*.txt|所有文件|*.*" };
+            if (ofd.ShowDialog(win) == true)
+                editor.Text = File.ReadAllText(ofd.FileName, Encoding.UTF8);
+        };
+
+        var btnExport = new Button { Content = "从浏览器导出 (JSON)", Style = (Style)Application.Current.Resources["BtnSubtle"], Margin = new Thickness(0, 0, 8, 0) };
+        btnExport.Click += (_, _) =>
+        {
+            btnExport.IsEnabled = false;
+            hint.Text = $"正在从运行中实例「{n}」(CDP:{port}) 读取全部 Cookie…";
+            _ = Task.Run(async () =>
+            {
+                var (ok, cookies, err) = await CookieManager.ExportViaCdpAsync(port);
+                Dispatcher.Invoke(() =>
+                {
+                    btnExport.IsEnabled = true;
+                    if (!ok)
+                    {
+                        hint.Text = "导出失败：" + err;
+                        MessageBox.Show(win, "导出失败：\n" + err, "Cookie 管理", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                    editor.Text = CookieManager.ExportJson(cookies);
+                    hint.Text = $"✓ 已从「{n}」导出 {cookies.Count} 条 Cookie（可点击「保存到文件」或复制）。";
+                });
+            });
+        };
+
+        var btnSaveFile = new Button { Content = "保存到文件…", Style = (Style)Application.Current.Resources["BtnSubtle"] };
+        btnSaveFile.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(editor.Text)) return;
+            var sfd = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"{n}-cookies.json",
+                Filter = "JSON Cookie (*.json)|*.json|Netscape Cookie (*.txt)|*.txt"
+            };
+            if (sfd.ShowDialog(win) == true)
+            {
+                var text = editor.Text;
+                if (sfd.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && text.TrimStart().StartsWith("["))
+                    text = CookieManager.ExportNetscape(CookieManager.ParseJson(text));
+                File.WriteAllText(sfd.FileName, text, Encoding.UTF8);
+                hint.Text = "✓ 已保存到 " + sfd.FileName;
+            }
+        };
+
+        leftBtns.Children.Add(btnFromFile);
+        leftBtns.Children.Add(btnExport);
+        leftBtns.Children.Add(btnSaveFile);
+        DockPanel.SetDock(leftBtns, Dock.Left);
+        bar.Children.Add(leftBtns);
+
+        var btnInject = new Button { Content = "注入到实例", Style = (Style)Application.Current.Resources["BtnPrimary"], MinWidth = 100, Margin = new Thickness(0, 0, 8, 0) };
+        btnInject.Click += (_, _) =>
+        {
+            var raw = editor.Text;
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            var items = raw.TrimStart().StartsWith("[")
+                ? CookieManager.ParseJson(raw)
+                : CookieManager.ParseNetscape(raw);
+            if (items.Count == 0)
+            {
+                MessageBox.Show(win, "未解析到有效 Cookie 条目（需为 JSON 数组或制表符分隔 Netscape 格式）。", "Cookie 管理", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            btnInject.IsEnabled = false;
+            SetStatus($"正在注入 {items.Count} 条 Cookie 到 {n}…");
+            _ = Task.Run(async () =>
+            {
+                var (ok, cnt, err) = await CookieManager.InjectViaCdpAsync(port, items);
+                Dispatcher.Invoke(() =>
+                {
+                    btnInject.IsEnabled = true;
+                    SetStatus(ok ? $"已注入 {cnt} 条 Cookie 到 {n}" : "Cookie 注入失败");
+                    hint.Text = ok ? $"✓ 已成功向「{n}」注入 {cnt} 条 Cookie。" : $"注入失败：{err}";
+                    MessageBox.Show(win, ok ? $"✓ 已成功向「{n}」注入 {cnt} 条 Cookie。" : $"注入失败：\n{err}",
+                        "Cookie 管理", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+                });
+            });
+        };
+
+        var btnClose = new Button { Content = "关闭", Style = (Style)Application.Current.Resources["BtnSubtle"], MinWidth = 72, IsCancel = true };
+        btnClose.Click += (_, _) => win.Close();
+        rightBtns.Children.Add(btnInject);
+        rightBtns.Children.Add(btnClose);
+        bar.Children.Add(rightBtns);
+
+        System.Windows.Controls.Grid.SetRow(bar, 2);
+        root.Children.Add(bar);
+        win.Content = root;
+        win.ShowDialog();
+    }
+
+    // ---- 细粒度存储清理 (缓存 / IndexedDB / ServiceWorker，保留登录态) ----
+    void MenuStorageClean_Click(object sender, RoutedEventArgs e)
+    {
+        var n = NeedSelection();
+        if (n is null) return;
+        var ans = MessageBox.Show(
+            $"准备清理实例「{n}」的缓存（保留 Cookie、书签、密码、扩展）：\n\n" +
+            "是 = 仅清理渲染与媒体缓存\n" +
+            "否 = 深度清理（缓存 + IndexedDB + ServiceWorker）\n" +
+            "取消 = 不清理",
+            "细粒度存储清理", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (ans == MessageBoxResult.Cancel) return;
+        bool deep = ans == MessageBoxResult.No;
+        var rep = StorageCleaner.Clean(n, cleanCache: true, cleanIndexedDb: deep, cleanServiceWorker: deep);
+        double mb = rep.BytesFreed / 1024.0 / 1024.0;
+        SetStatus($"已清理 {n}：释放 {mb:0.2} MB");
+        MessageBox.Show(
+            $"✓ 清理完成！\n\n释放空间：{mb:0.2} MB\n删除文件：{rep.FilesDeleted} 个\n清理项：{(rep.CleanedTargets.Count > 0 ? string.Join(", ", rep.CleanedTargets) : "无")}",
+            "细粒度存储清理", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    // ---- 账号资产与内置 2FA TOTP 动态码面板 ----
+    void MenuAccounts2FA_Click(object sender, RoutedEventArgs e)
+    {
+        var n = NeedSelection();
+        if (n is null) return;
+        var p = Store.LoadProfile(n);
+
+        var win = new Window
+        {
+            Title = $"账号资产与 2FA 验证码 · {n}",
+            Width = 760, Height = 520,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = (Brush)Application.Current.Resources["B_Bg"],
+            FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"]
+        };
+
+        var root = new Grid { Margin = new Thickness(16) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var topBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+        var btnAdd = new Button { Content = "＋ 添加账号/2FA", Style = (Style)Application.Current.Resources["BtnPrimary"], Margin = new Thickness(0, 0, 8, 0) };
+        var btnCopy2fa = new Button { Content = "📋 复制选中 2FA 码", Style = (Style)Application.Current.Resources["Btn"], Margin = new Thickness(0, 0, 8, 0) };
+        var btnDel = new Button { Content = "删除选中", Style = (Style)Application.Current.Resources["BtnDanger"] };
+        topBar.Children.Add(btnAdd);
+        topBar.Children.Add(btnCopy2fa);
+        topBar.Children.Add(btnDel);
+        System.Windows.Controls.Grid.SetRow(topBar, 0);
+        root.Children.Add(topBar);
+
+        var lb = new ListBox
+        {
+            Background = (Brush)Application.Current.Resources["B_Card"],
+            BorderBrush = (Brush)Application.Current.Resources["B_Line"],
+            BorderThickness = new Thickness(1),
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+            FontFamily = new FontFamily("Consolas, Microsoft YaHei")
+        };
+        System.Windows.Controls.Grid.SetRow(lb, 1);
+        root.Children.Add(lb);
+
+        var statusLbl = new TextBlock { Text = "提示：若开启了保险箱请先解锁主密码，动态码每秒自动刷新。", FontSize = 11, Foreground = (Brush)Application.Current.Resources["B_TextDim"], Margin = new Thickness(0, 8, 0, 0) };
+        System.Windows.Controls.Grid.SetRow(statusLbl, 2);
+        root.Children.Add(statusLbl);
+
+        void Render()
+        {
+            int idx = lb.SelectedIndex;
+            lb.Items.Clear();
+            foreach (var acc in p.accounts)
+            {
+                string totpText = "—";
+                if (!string.IsNullOrWhiteSpace(acc.TwoFactorSecret))
+                {
+                    var (ok, code, rem, err) = TotpHelper.Generate(acc.TwoFactorSecret);
+                    totpText = ok ? $"{code} ({rem}s)" : err;
+                }
+                lb.Items.Add($"[{acc.Platform}] {acc.Username}   |   2FA: {totpText}   |   状态: {acc.Status}   |   备注: {acc.Note}");
+            }
+            if (idx >= 0 && idx < lb.Items.Count) lb.SelectedIndex = idx;
+        }
+
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        timer.Tick += (_, _) => Render();
+        win.Closed += (_, _) => timer.Stop();
+        timer.Start();
+        Render();
+
+        btnAdd.Click += (_, _) =>
+        {
+            var plat = InputDialog.Ask(win, "添加账号", "平台名称（如 Google / Amazon / X / TikTok）", "Google");
+            if (string.IsNullOrWhiteSpace(plat)) return;
+            var user = InputDialog.Ask(win, "添加账号", "用户名 / 邮箱", "");
+            if (string.IsNullOrWhiteSpace(user)) return;
+            var secret = InputDialog.Ask(win, "添加 2FA 密钥（可选）", "Base32 TOTP 密钥（留空则无 2FA）", "") ?? "";
+            var note = InputDialog.Ask(win, "备注（可选）", "备忘信息", "") ?? "";
+            p.accounts.Add(new AccountEntry
+            {
+                Platform = plat.Trim(),
+                Username = user.Trim(),
+                TwoFactorSecret = SecurityVault.IsLocked ? secret.Trim() : SecurityVault.Encrypt(secret.Trim()),
+                Note = note.Trim()
+            });
+            Store.SaveProfile(n, p);
+            Render();
+        };
+
+        btnCopy2fa.Click += (_, _) =>
+        {
+            int idx = lb.SelectedIndex;
+            if (idx < 0 || idx >= p.accounts.Count) return;
+            var (ok, code, rem, err) = TotpHelper.Generate(p.accounts[idx].TwoFactorSecret);
+            if (!ok) { MessageBox.Show("无法生成验证码：" + err, "2FA"); return; }
+            Clipboard.SetText(code);
+            statusLbl.Text = $"✓ 已复制 {p.accounts[idx].Username} 的 2FA 验证码：{code}（剩余 {rem}s）";
+        };
+
+        btnDel.Click += (_, _) =>
+        {
+            int idx = lb.SelectedIndex;
+            if (idx < 0 || idx >= p.accounts.Count) return;
+            p.accounts.RemoveAt(idx);
+            Store.SaveProfile(n, p);
+            Render();
+        };
+
+        win.Content = root;
+        win.ShowDialog();
+    }
+
+    // ---- 隐蔽脚本注入 (Userscripts) ----
+    void MenuUserscripts_Click(object sender, RoutedEventArgs e)
+    {
+        var n = NeedSelection();
+        if (n is null) return;
+        var scripts = UserscriptManager.ListScripts();
+        var port = Fingerprint.CdpPortFor(n, Store.LoadProfile(n));
+        var ans = MessageBox.Show(
+            $"在 _scripts 目录发现 {scripts.Count} 个 JS 脚本：\n" +
+            string.Join("\n", scripts.Select(s => "  • " + s.Name)) +
+            $"\n\n点击「是」通过 CDP (端口 {port}) 立即注入到「{n}」，点击「否」打开脚本目录。",
+            "隐蔽脚本注入 (Userscripts)", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (ans == MessageBoxResult.Cancel) return;
+        if (ans == MessageBoxResult.No)
+        {
+            Process.Start("explorer.exe", UserscriptManager.ScriptsDir);
+            return;
+        }
+        SetStatus($"正在向 {n} 注入隐蔽脚本…");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var hc = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+                var json = await hc.GetStringAsync($"http://127.0.0.1:{port}/json/list");
+                using var doc = JsonDocument.Parse(json);
+                string? wsUrl = null;
+                foreach (var el in doc.RootElement.EnumerateArray())
+                    if (el.TryGetProperty("type", out var ty) && ty.GetString() == "page" &&
+                        el.TryGetProperty("webSocketDebuggerUrl", out var wp))
+                    { wsUrl = wp.GetString(); break; }
+                if (string.IsNullOrEmpty(wsUrl)) throw new Exception($"未连接到端口 {port}（请先启动该实例）");
+                using var ws = new System.Net.WebSockets.ClientWebSocket();
+                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await ws.ConnectAsync(new Uri(wsUrl), cts.Token);
+                int cnt = await UserscriptManager.InjectScriptsAsync(ws, cts.Token);
+                await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "done", System.Threading.CancellationToken.None);
+                Dispatcher.Invoke(() =>
+                {
+                    SetStatus($"已向 {n} 注入 {cnt} 个隐蔽脚本");
+                    MessageBox.Show($"✓ 已成功注册 {cnt} 个新文档启动脚本（刷新或新开页面生效）。", "隐蔽脚本注入");
+                });
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.Invoke(() => MessageBox.Show("注入失败：" + ex.Message, "隐蔽脚本注入", MessageBoxButton.OK, MessageBoxImage.Warning));
+            }
+        });
+    }
+
+    // ---- 轻量 RPA / 拟人化输入 ----
+    void MenuSimpleRpa_Click(object sender, RoutedEventArgs e)
+    {
+        var n = NeedSelection();
+        if (n is null) return;
+        var port = Fingerprint.CdpPortFor(n, Store.LoadProfile(n));
+        var sample = "[{\"Action\":\"goto\",\"Target\":\"https://example.com\",\"DelayMs\":1500}]";
+        var raw = InputDialog.Ask(this, $"轻量 RPA / 拟人输入 · {n}",
+            $"输入 RPA 步骤 JSON（支持 goto/wait/click/type，或直接输入纯文本进行拟人化打字；CDP 端口 {port}）：", sample);
+        if (string.IsNullOrWhiteSpace(raw)) return;
+
+        List<SimpleRpa.RpaStep> steps;
+        if (raw.TrimStart().StartsWith("["))
+            steps = JsonSerializer.Deserialize<List<SimpleRpa.RpaStep>>(raw, Json.Loose) ?? new();
+        else
+            steps = new List<SimpleRpa.RpaStep> { new() { Action = "type", Value = raw } };
+
+        SetStatus($"正在实例 {n} 上执行 {steps.Count} 步 RPA…");
+        _ = Task.Run(async () =>
+        {
+            var rep = await SimpleRpa.ExecuteAsync(port, steps);
+            Dispatcher.Invoke(() =>
+            {
+                SetStatus(rep.Ok ? $"RPA 完成 ({rep.CompletedSteps} 步)" : "RPA 失败");
+                MessageBox.Show(
+                    rep.Ok ? $"✓ 已完成 {rep.CompletedSteps} 步：\n\n" + string.Join("\n", rep.Logs)
+                           : $"执行失败：{rep.Error}",
+                    "轻量 RPA", MessageBoxButton.OK, rep.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            });
+        });
+    }
+
+    // ---- 本地数据保险箱 (遮罩主密码输入 + 清晰操作面板) ----
+    void MenuVault_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new Window
+        {
+            Title = "本地数据保险箱 (AES-256-GCM)",
+            Width = 460,
+            SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            Background = (Brush)Application.Current.Resources["B_Bg"],
+            FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"]
+        };
+        var sp = new StackPanel { Margin = new Thickness(20) };
+
+        if (!SecurityVault.IsLocked)
+        {
+            sp.Children.Add(new TextBlock
+            {
+                Text = "🔓 本地保险箱当前【已解锁】",
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = "可一键将所有实例中的明文账号密码和 2FA TOTP 密钥加密落盘，或在离开电脑时立即锁定保险箱。",
+                Foreground = (Brush)Application.Current.Resources["B_TextMuted"],
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 16)
+            });
+
+            var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var btnEnc = new Button { Content = "立即加密全部明文凭证", Style = (Style)Application.Current.Resources["BtnPrimary"], Margin = new Thickness(0, 0, 8, 0) };
+            btnEnc.Click += (_, _) =>
+            {
+                int cnt = SecurityVault.ProtectAllProfiles();
+                SetStatus($"保险箱已加密 {cnt} 个实例的敏感凭证");
+                MessageBox.Show(win, $"✓ 已加密保护 {cnt} 个实例中的敏感字段。", "本地保险箱");
+                win.Close();
+            };
+            var btnLock = new Button { Content = "锁定保险箱", Style = (Style)Application.Current.Resources["BtnSubtle"], Margin = new Thickness(0, 0, 8, 0) };
+            btnLock.Click += (_, _) =>
+            {
+                SecurityVault.Lock();
+                SetStatus("本地保险箱已锁定");
+                win.Close();
+            };
+            var btnCancel = new Button { Content = "取消", Style = (Style)Application.Current.Resources["BtnSubtle"], IsCancel = true };
+            btnCancel.Click += (_, _) => win.Close();
+
+            bar.Children.Add(btnEnc);
+            bar.Children.Add(btnLock);
+            bar.Children.Add(btnCancel);
+            sp.Children.Add(bar);
+            win.Content = sp;
+            win.ShowDialog();
+            return;
+        }
+
+        sp.Children.Add(new TextBlock
+        {
+            Text = SecurityVault.IsInitialized ? "🔒 解锁本地保险箱" : "🔐 首次初始化本地保险箱",
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 8)
+        });
+        sp.Children.Add(new TextBlock
+        {
+            Text = SecurityVault.IsInitialized
+                ? "请输入主密码以解锁账号密码和 2FA TOTP 密钥："
+                : "请设置至少 6 位主密码（随机 16 字节盐 + PBKDF2-SHA256 派生 AES-256-GCM 密钥）：",
+            Foreground = (Brush)Application.Current.Resources["B_TextMuted"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+
+        var pwdBox = new PasswordBox
+        {
+            Padding = new Thickness(8, 6, 8, 6),
+            FontSize = 13,
+            Background = (Brush)Application.Current.Resources["B_Card"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+            BorderBrush = (Brush)Application.Current.Resources["B_Line"],
+            Margin = new Thickness(0, 0, 0, 14)
+        };
+        sp.Children.Add(pwdBox);
+
+        var unlockBar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var btnUnlock = new Button
+        {
+            Content = SecurityVault.IsInitialized ? "解锁" : "设置并解锁",
+            Style = (Style)Application.Current.Resources["BtnPrimary"],
+            MinWidth = 96,
+            IsDefault = true,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        btnUnlock.Click += (_, _) =>
+        {
+            var pwd = pwdBox.Password;
+            if (!SecurityVault.SetMasterPassword(pwd))
+            {
+                MessageBox.Show(win, "主密码错误或长度不足 6 位。", "本地保险箱", MessageBoxButton.OK, MessageBoxImage.Warning);
+                pwdBox.SelectAll();
+                pwdBox.Focus();
+                return;
+            }
+            SetStatus("本地保险箱已解锁");
+            win.Close();
+        };
+        var btnClose = new Button { Content = "取消", Style = (Style)Application.Current.Resources["BtnSubtle"], MinWidth = 72, IsCancel = true };
+        btnClose.Click += (_, _) => win.Close();
+        unlockBar.Children.Add(btnUnlock);
+        unlockBar.Children.Add(btnClose);
+        sp.Children.Add(unlockBar);
+
+        win.Content = sp;
+        win.Loaded += (_, _) => pwdBox.Focus();
+        win.ShowDialog();
     }
 
 

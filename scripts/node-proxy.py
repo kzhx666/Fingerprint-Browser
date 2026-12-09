@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """节点链接 → 本地 SOCKS5
 
-支持节点: vless://  hysteria2://  hy2://  tuic://  ss://
+支持节点: vless://  vmess://  trojan://  hysteria2://  hy2://  tuic://  ss://
 
 内核优先级（自动探测，任一可用即可）:
   1. sing-box  (JSON 配置)
@@ -249,7 +249,55 @@ def build_outbound(node):
                 "server_port": int(m.group(4)), "method": m.group(1),
                 "password": m.group(2)}
 
-    raise ValueError("不支持的节点类型（支持 vless/hysteria2/hy2/tuic/ss）")
+    if node.startswith("vmess://"):
+        raw_json = b64decode_maybe(node[8:].split("#", 1)[0])
+        v = json.loads(raw_json)
+        ob = {"type": "vmess", "tag": "out", "server": v.get("add", ""),
+              "server_port": int(v.get("port", 443)),
+              "uuid": v.get("id", ""),
+              "alter_id": int(v.get("aid", 0)),
+              "security": v.get("scy", "auto") or "auto"}
+        if str(v.get("tls", "")).lower() in ("tls", "1", "true"):
+            tls = {"enabled": True}
+            sni = v.get("sni") or v.get("host") or ""
+            if sni:
+                tls["server_name"] = sni
+            ob["tls"] = tls
+        net = (v.get("net") or "tcp").lower()
+        if net == "ws":
+            tr = {"type": "ws", "path": v.get("path") or "/"}
+            if v.get("host"):
+                tr["headers"] = {"Host": v["host"]}
+            ob["transport"] = tr
+        elif net == "grpc":
+            ob["transport"] = {"type": "grpc", "service_name": v.get("path") or ""}
+        return ob
+
+    if node.startswith("trojan://"):
+        u = urllib.parse.urlparse(node)
+        q = qs(u.query)
+        ob = {"type": "trojan", "tag": "out", "server": u.hostname,
+              "server_port": u.port or 443,
+              "password": urllib.parse.unquote(u.username or "")}
+        tls = {"enabled": True}
+        if q.get("sni"):
+            tls["server_name"] = q["sni"]
+        elif q.get("peer"):
+            tls["server_name"] = q["peer"]
+        if q.get("allowInsecure") == "1" or q.get("insecure") == "1":
+            tls["insecure"] = True
+        ob["tls"] = tls
+        t = q.get("type", "tcp")
+        if t == "ws":
+            tr = {"type": "ws", "path": q.get("path", "/")}
+            if q.get("host"):
+                tr["headers"] = {"Host": q["host"]}
+            ob["transport"] = tr
+        elif t == "grpc":
+            ob["transport"] = {"type": "grpc", "service_name": q.get("serviceName", "")}
+        return ob
+
+    raise ValueError("不支持的节点类型（支持 vless/vmess/trojan/hysteria2/hy2/tuic/ss）")
 
 
 # ------------------------------------------------------------------ 配置生成
@@ -333,6 +381,31 @@ def write_mihomo(workdir, ob, port):
         lines += ["    type: ss", "    server: " + yq(ob["server"]),
                   "    port: %d" % ob["server_port"], "    cipher: " + yq(ob["method"]),
                   "    password: " + yq(ob["password"]), "    udp: true"]
+    elif t == "vmess":
+        lines += ["    type: vmess", "    server: " + yq(ob["server"]),
+                  "    port: %d" % ob["server_port"], "    uuid: " + yq(ob["uuid"]),
+                  "    alterId: %d" % ob.get("alter_id", 0),
+                  "    cipher: " + yq(ob.get("security", "auto")), "    udp: true"]
+        tls = ob.get("tls") or {}
+        if tls.get("enabled"):
+            lines.append("    tls: true")
+            if tls.get("server_name"):
+                lines.append("    servername: " + yq(tls["server_name"]))
+        tr = ob.get("transport") or {}
+        if tr.get("type") == "ws":
+            lines += ["    network: ws", "    ws-opts:", "      path: " + yq(tr.get("path", "/"))]
+            h = (tr.get("headers") or {}).get("Host")
+            if h:
+                lines += ["      headers:", "        Host: " + yq(h)]
+    elif t == "trojan":
+        lines += ["    type: trojan", "    server: " + yq(ob["server"]),
+                  "    port: %d" % ob["server_port"], "    password: " + yq(ob["password"]),
+                  "    udp: true"]
+        tls = ob.get("tls") or {}
+        if tls.get("server_name"):
+            lines.append("    sni: " + yq(tls["server_name"]))
+        if tls.get("insecure"):
+            lines.append("    skip-cert-verify: true")
     else:
         raise ValueError("mihomo 不支持该节点类型: " + t)
 
@@ -367,6 +440,27 @@ def write_xray(workdir, ob, port):
         out = {"protocol": "shadowsocks", "settings": {"servers": [{
             "address": ob["server"], "port": ob["server_port"],
             "method": ob["method"], "password": ob["password"]}]}}
+    elif t == "vmess":
+        out = {"protocol": "vmess", "settings": {"vnext": [{
+            "address": ob["server"], "port": ob["server_port"],
+            "users": [{"id": ob["uuid"], "alterId": ob.get("alter_id", 0),
+                       "security": ob.get("security", "auto")}]}]}}
+        tls = ob.get("tls") or {}
+        if tls.get("enabled"):
+            out["streamSettings"] = {"security": "tls", "tlsSettings": {
+                "serverName": tls.get("server_name", "")}}
+        tr = ob.get("transport") or {}
+        if tr.get("type") == "ws":
+            out.setdefault("streamSettings", {})["network"] = "ws"
+            out["streamSettings"]["wsSettings"] = {"path": tr.get("path", "/"), "headers": tr.get("headers", {})}
+    elif t == "trojan":
+        out = {"protocol": "trojan", "settings": {"servers": [{
+            "address": ob["server"], "port": ob["server_port"],
+            "password": ob["password"]}]}}
+        tls = ob.get("tls") or {}
+        out["streamSettings"] = {"security": "tls", "tlsSettings": {
+            "serverName": tls.get("server_name", ""),
+            "allowInsecure": bool(tls.get("insecure"))}}
     else:
         raise ValueError("xray 不支持该节点类型（请装 sing-box 或 mihomo）: " + t)
 
@@ -504,8 +598,8 @@ def _sort_by_health(nodes):
     return [n for _, n in ordered]
 
 
-SUPPORTED_SCHEMES = ("vless://", "hysteria2://", "hy2://", "tuic://",
-                     "ss://")
+SUPPORTED_SCHEMES = ("vless://", "vmess://", "trojan://",
+                     "hysteria2://", "hy2://", "tuic://", "ss://")
 
 
 def _b64_try(text):

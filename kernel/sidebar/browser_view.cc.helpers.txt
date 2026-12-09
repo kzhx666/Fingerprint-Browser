@@ -53,5 +53,86 @@ bool SaveKzSites(Profile* profile,
   return base::WriteFile(file, out);
 }
 
+void RemoveKzSite(Profile* profile, const std::string& site_url) {
+  auto sites = LoadKzSites(profile);
+  std::erase_if(sites, [&](const auto& p) { return p.second == site_url; });
+  SaveKzSites(profile, sites);
+}
+
+class KzSiteButton : public views::LabelButton,
+                     public views::ContextMenuController,
+                     public ui::SimpleMenuModel::Delegate {
+ public:
+  KzSiteButton(PressedCallback on_click,
+               base::RepeatingClosure on_edit,
+               base::RepeatingClosure on_remove)
+      : views::LabelButton(std::move(on_click), std::u16string()),
+        on_edit_(std::move(on_edit)),
+        on_remove_(std::move(on_remove)) {
+    set_context_menu_controller(this);
+  }
+  KzSiteButton(const KzSiteButton&) = delete;
+  KzSiteButton& operator=(const KzSiteButton&) = delete;
+  ~KzSiteButton() override = default;
+
+  void ShowContextMenuForViewImpl(
+      views::View* source,
+      const gfx::Point& point,
+      ui::mojom::MenuSourceType source_type) override {
+    menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
+    menu_model_->AddItem(1, u"\u7F16\u8F91\u7AD9\u70B9");
+    menu_model_->AddItem(2, u"\u4ECE\u4FA7\u8FB9\u680F\u79FB\u9664");
+    menu_runner_ = std::make_unique<views::MenuRunner>(
+        menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
+    menu_runner_->RunMenuAt(GetWidget(), nullptr,
+                            gfx::Rect(point, gfx::Size()),
+                            views::MenuAnchorPosition::kTopRight, source_type);
+  }
+
+  void ExecuteCommand(int command_id, int event_flags) override {
+    if (command_id == 1 && on_edit_) {
+      on_edit_.Run();
+    } else if (command_id == 2 && on_remove_) {
+      on_remove_.Run();
+    }
+  }
+
+ private:
+  base::RepeatingClosure on_edit_;
+  base::RepeatingClosure on_remove_;
+  std::unique_ptr<ui::SimpleMenuModel> menu_model_;
+  std::unique_ptr<views::MenuRunner> menu_runner_;
+};
+
+void KzApplyFavicon(BrowserView* bv,
+                    views::LabelButton* btn,
+                    base::CancelableTaskTracker* tracker,
+                    const GURL& url) {
+  if (!bv || !btn || !tracker || !url.is_valid()) {
+    return;
+  }
+  auto* service = FaviconServiceFactory::GetForProfile(
+      bv->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+  if (!service) {
+    return;
+  }
+  service->GetFaviconImageForPageURL(
+      url,
+      base::BindOnce(
+          [](base::WeakPtr<BrowserView> weak_bv, views::LabelButton* target,
+             const favicon_base::FaviconImageResult& result) {
+            if (!weak_bv || result.image.IsEmpty()) {
+              return;
+            }
+            views::View* rail = weak_bv->kz_sidebar();
+            if (!rail || !rail->Contains(target)) {
+              return;
+            }
+            target->SetImageModel(views::Button::STATE_NORMAL,
+                                  ui::ImageModel::FromImage(result.image));
+          },
+          bv->GetAsWeakPtr(), base::Unretained(btn)),
+      tracker);
+}
 
 }  // namespace

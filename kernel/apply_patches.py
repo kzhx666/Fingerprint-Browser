@@ -3496,21 +3496,21 @@ def patch_font_filter(src_root: Path, rep: Report):
             changed = True
 
         t = read_file(desc_path)
-        if "PATCH:font-filter" not in t:
-            inc = ('#include "third_party/blink/renderer/platform/fonts/'
-                   'font_family.h"')
-            if inc in t and "fingerprint_font_filter.h" not in t:
-                t = t.replace(
-                    inc,
-                    inc +
-                    '\n#include "third_party/blink/renderer/platform/fonts/'
-                    'fingerprint_font_filter.h"'
-                    '\n#include "third_party/blink/renderer/platform/wtf/'
-                    'vector.h"', 1)
-            t, c = _once(
-                t,
-                "  void SetFamily(const FontFamily& family) { family_list_ = family; }",
-                """  // PATCH:font-filter - drop families the spoofed platform would not have, so
+        if "font_family_names::kSansSerif" not in t:
+            if "PATCH:font-filter" not in t:
+                inc = ('#include "third_party/blink/renderer/platform/fonts/'
+                       'font_family.h"')
+                if inc in t and "fingerprint_font_filter.h" not in t:
+                    t = t.replace(
+                        inc,
+                        inc +
+                        '\n#include "third_party/blink/renderer/platform/fonts/'
+                        'fingerprint_font_filter.h"'
+                        '\n#include "third_party/blink/renderer/platform/wtf/'
+                        'vector.h"', 1)
+                old_sig = "  void SetFamily(const FontFamily& family) { family_list_ = family; }"
+            else:
+                old_sig = """  // PATCH:font-filter - drop families the spoofed platform would not have, so
   // canvas measureText() and CSS width heuristics answer like a real machine.
   void SetFamily(const FontFamily& family) {
     if (!fp_font::Config().enabled) {
@@ -3540,11 +3540,90 @@ def patch_font_filter(src_root: Path, rep: Report):
                    kept[0]->FamilyIsGeneric() ? FontFamily::Type::kGenericFamily
                                               : FontFamily::Type::kFamilyName,
                    std::move(rest));
+  }"""
+            t, c = _once(
+                t,
+                old_sig,
+                """  // PATCH:font-filter - drop families the spoofed platform would not have, so
+  // canvas measureText() and CSS width heuristics answer like a real machine.
+  void SetFamily(const FontFamily& family) {
+    if (!fp_font::Config().enabled) {
+      family_list_ = family;
+      return;
+    }
+    if (family.FamilyName().empty() && !family.Next()) {
+      family_list_ = family;
+      return;
+    }
+    Vector<const FontFamily*, 8> kept;
+    for (const FontFamily* f = &family; f; f = f->Next()) {
+      if (!f->FamilyName().empty() &&
+          (f->FamilyIsGeneric() || fp_font::FamilyAllowed(f->FamilyName()))) {
+        kept.push_back(f);
+      }
+    }
+    if (kept.empty()) {
+      // Never leave an empty FontFamily() with null FamilyName and kFamilyName:
+      // CSSFontSelector::GetFontData passes it into FontFaceCache::Get() whose
+      // HashMap<AtomicString, ...>::Find(g_null_atom) triggers STATUS_ACCESS_VIOLATION.
+      family_list_ = FontFamily(font_family_names::kSansSerif,
+                                FontFamily::Type::kGenericFamily);
+      return;
+    }
+    scoped_refptr<SharedFontFamily> rest;
+    for (wtf_size_t i = kept.size(); i-- > 1;) {
+      rest = SharedFontFamily::Create(
+          kept[i]->FamilyName(),
+          kept[i]->FamilyIsGeneric() ? FontFamily::Type::kGenericFamily
+                                     : FontFamily::Type::kFamilyName,
+          std::move(rest));
+    }
+    family_list_ =
+        FontFamily(kept[0]->FamilyName(),
+                   kept[0]->FamilyIsGeneric() ? FontFamily::Type::kGenericFamily
+                                              : FontFamily::Type::kFamilyName,
+                   std::move(rest));
   }""",
                 "FontDescription::SetFamily")
             if c:
                 write_file(desc_path, t)
                 changed = True
+
+        # 防御性空指针保护：避免任何路径把空 AtomicString 传给 FontFaceCache::Get 导致渲染器崩溃
+        cache_path = src_root / "third_party/blink/renderer/core/css/font_face_cache.cc"
+        if cache_path.exists():
+            ct = read_file(cache_path)
+            if "if (family.empty())" not in ct:
+                ct, cc = _once(
+                    ct,
+                    "CSSSegmentedFontFace* FontFaceCache::Get(\n"
+                    "    const FontDescription& font_description,\n"
+                    "    const AtomicString& family) {\n"
+                    "  CapabilitiesSet* family_faces = segmented_faces_.Find(family);",
+                    "CSSSegmentedFontFace* FontFaceCache::Get(\n"
+                    "    const FontDescription& font_description,\n"
+                    "    const AtomicString& family) {\n"
+                    "  if (family.empty()) {\n"
+                    "    return nullptr;\n"
+                    "  }\n"
+                    "  CapabilitiesSet* family_faces = segmented_faces_.Find(family);",
+                    "FontFaceCache::Get null-guard")
+                if cc:
+                    write_file(cache_path, ct)
+                    changed = True
+
+        sel_path = src_root / "third_party/blink/renderer/core/css/css_font_selector.cc"
+        if sel_path.exists():
+            st = read_file(sel_path)
+            if "!family_name.empty() && !font_family.FamilyIsGeneric()" not in st:
+                st, sc = _once(
+                    st,
+                    "  if (!font_family.FamilyIsGeneric()) {",
+                    "  if (!family_name.empty() && !font_family.FamilyIsGeneric()) {",
+                    "CSSFontSelector::GetFontData null-guard")
+                if sc:
+                    write_file(sel_path, st)
+                    changed = True
 
         if changed:
             rep.record(name, "APPLIED")

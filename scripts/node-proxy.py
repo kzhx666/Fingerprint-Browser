@@ -1922,6 +1922,415 @@ def start(workdir, node, port, quiet=False):
     return port
 
 
+def _is_valid_ip(val):
+    import ipaddress
+    try:
+        ipaddress.ip_address((val or "").strip())
+        return True
+    except Exception:
+        return False
+
+
+def _curl_text(url, timeout=7, proxy_url=None, ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36"):
+    curl_exe = shutil.which("curl.exe") or shutil.which("curl")
+    if curl_exe:
+        cmd = [
+            curl_exe, "-fsSL", "--compressed",
+            "--connect-timeout", "5",
+            "--max-time", str(int(timeout)),
+            "-A", ua,
+        ]
+        if proxy_url:
+            eff = "socks5h://" + proxy_url[9:] if proxy_url.lower().startswith("socks5://") else proxy_url
+            cmd += ["--proxy", eff]
+        else:
+            cmd += ["--noproxy", "*"]
+        cmd.append(url)
+        res = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW)
+        if res.returncode == 0 and res.stdout:
+            return res.stdout.decode("utf-8", "replace")
+        err = (res.stderr or b"").decode("utf-8", "replace").strip()
+        raise RuntimeError(err or ("curl rc=%d" % res.returncode))
+    return _http_get(url, timeout, proxy_url=proxy_url, connect_timeout=5).decode("utf-8", "replace")
+
+
+def _curl_json(url, timeout=7):
+    try:
+        txt = _curl_text(url, timeout=timeout, proxy_url=None, ua="KZManager/1.0")
+        return json.loads(txt)
+    except Exception:
+        # 若直连被限流/超时，再尝试可用本地代理
+        for _, purl in _discover_local_proxies()[:2]:
+            try:
+                txt = _curl_text(url, timeout=timeout, proxy_url=purl, ua="KZManager/1.0")
+                return json.loads(txt)
+            except Exception:
+                continue
+    return None
+
+
+def inspect_node_ip_purity(node_spec="", ip_override=""):
+    """探测节点真实出口 IP 并聚合 ping0.cc/geo + 多源纯净度/风控报告。"""
+    server = ""
+    server_port = 0
+    node_type = ""
+    node_link = ""
+    proxy_connected = False
+    proxy_err = ""
+    latency_ms = 0
+    exit_ip = (ip_override or "").strip()
+    exit_ipv4 = ""
+    ping0_geo_ok = False
+    ping0_loc = ""
+    ping0_asn = ""
+    ping0_org = ""
+
+    if node_spec:
+        resolved = resolve_node_spec(node_spec)
+        links = split_nodes(resolved)
+        if links:
+            node_link = links[0]
+        if node_link:
+            try:
+                ob = dict(build_outbound(node_link))
+                node_type = ob.get("type") or ""
+                server = ob.get("server") or ""
+                server_port = int(ob.get("server_port") or 0)
+                if "type=xhttp" in node_link.lower():
+                    proxy_err = "xhttp 暂不支持内置测出"
+                else:
+                    kind, exe = ensure_core(quiet=True)
+                    if kind == "sing-box":
+                        wd = tempfile.mkdtemp(prefix="kz_ipchk_")
+                        try:
+                            ob["tag"] = "proxy"
+                            port = _free_port()
+                            cfg = {
+                                "log": {"level": "error"},
+                                "inbounds": [{"type": "socks", "tag": "socks-in",
+                                              "listen": "127.0.0.1", "listen_port": port}],
+                                "outbounds": [ob, {"type": "direct", "tag": "direct"}],
+                                "route": {"final": "proxy"},
+                            }
+                            cfg_p = os.path.join(wd, "check.json")
+                            with open(cfg_p, "w", encoding="utf-8") as f:
+                                json.dump(cfg, f)
+                            ok_chk, err_chk = _singbox_check_cfg(exe, cfg_p)
+                            if not ok_chk:
+                                proxy_err = "sing-box 配置校验失败: " + (err_chk or "")[:120]
+                            else:
+                                proc = subprocess.Popen(
+                                    [exe, "run", "-c", cfg_p],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=NO_WINDOW,
+                                )
+                                try:
+                                    ready = False
+                                    for _ in range(25):
+                                        if proc.poll() is not None:
+                                            break
+                                        if _tcp_listening("127.0.0.1", port, timeout=0.2):
+                                            ready = True
+                                            break
+                                        time.sleep(0.12)
+                                    if ready:
+                                        px = "socks5://127.0.0.1:%d" % port
+                                        t0 = time.time()
+
+                                        def _q_ping0():
+                                            return _curl_text("https://ping0.cc/geo", timeout=7, proxy_url=px)
+
+                                        def _q_ipv4():
+                                            return _curl_text("https://api.ipify.org", timeout=7, proxy_url=px)
+
+                                        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                                            f_p0 = ex.submit(_q_ping0)
+                                            f_v4 = ex.submit(_q_ipv4)
+                                            try:
+                                                p0_txt = (f_p0.result() or "").strip()
+                                                if p0_txt and "<html" not in p0_txt.lower():
+                                                    lines = [x.strip() for x in p0_txt.splitlines() if x.strip()]
+                                                    if lines and _is_valid_ip(lines[0]):
+                                                        ping0_geo_ok = True
+                                                        exit_ip = lines[0]
+                                                        ping0_loc = lines[1] if len(lines) > 1 else ""
+                                                        ping0_asn = lines[2] if len(lines) > 2 else ""
+                                                        ping0_org = lines[3] if len(lines) > 3 else ""
+                                                        proxy_connected = True
+                                                        latency_ms = int((time.time() - t0) * 1000)
+                                            except Exception as e:  # noqa: BLE001
+                                                proxy_err = str(e)
+                                            try:
+                                                v4 = (f_v4.result() or "").strip()
+                                                if _is_valid_ip(v4):
+                                                    exit_ipv4 = v4
+                                                    if not exit_ip:
+                                                        exit_ip = v4
+                                                    if not proxy_connected:
+                                                        proxy_connected = True
+                                                        latency_ms = int((time.time() - t0) * 1000)
+                                            except Exception as e2:  # noqa: BLE001
+                                                if not proxy_err:
+                                                    proxy_err = str(e2)
+                                        if not exit_ip:
+                                            try:
+                                                txt = _curl_text("http://ip-api.com/json/?fields=query", timeout=7, proxy_url=px)
+                                                q = (json.loads(txt).get("query") or "").strip()
+                                                if _is_valid_ip(q):
+                                                    exit_ip = q
+                                                    proxy_connected = True
+                                                    latency_ms = int((time.time() - t0) * 1000)
+                                            except Exception:
+                                                pass
+                                    else:
+                                        proxy_err = "临时代理核心启动超时"
+                                finally:
+                                    try:
+                                        proc.terminate()
+                                        proc.wait(timeout=3)
+                                    except Exception:
+                                        try:
+                                            proc.kill()
+                                        except Exception:
+                                            pass
+                        finally:
+                            shutil.rmtree(wd, ignore_errors=True)
+                    else:
+                        proxy_err = "需要 sing-box 内核"
+            except Exception as e:  # noqa: BLE001
+                proxy_err = str(e)
+
+    if not exit_ip and server:
+        if _is_valid_ip(server):
+            exit_ip = server
+        else:
+            try:
+                exit_ip = socket.gethostbyname(server)
+            except Exception:
+                exit_ip = ""
+
+    if not exit_ip:
+        raise RuntimeError("未能获取节点出口 IP 或接入 IP：" + (proxy_err or "未知错误"))
+
+    ip_source = "代理实测真实出口" if proxy_connected else "节点服务器接入 IP（代理未连通）"
+    urls = {
+        "ipquery": "https://api.ipquery.io/" + urllib.parse.quote(exit_ip),
+        "proxycheck": "https://proxycheck.io/v2/%s?vpn=1&asn=1&risk=1" % urllib.parse.quote(exit_ip),
+        "ip_api": "http://ip-api.com/json/%s?fields=status,country,countryCode,regionName,city,zip,isp,org,as,asname,reverse,mobile,proxy,hosting,query&lang=zh-CN" % urllib.parse.quote(exit_ip),
+        "ip_guide": "https://ip.guide/" + urllib.parse.quote(exit_ip),
+        "ipwho": "https://ipwho.is/" + urllib.parse.quote(exit_ip),
+    }
+    raw = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        futs = {k: ex.submit(_curl_json, u, 7) for k, u in urls.items()}
+        for k, f in futs.items():
+            try:
+                raw[k] = f.result()
+            except Exception:
+                raw[k] = None
+
+    sources_used = []
+    if ping0_geo_ok:
+        sources_used.append("ping0.cc/geo")
+    for k, label in (
+        ("ipquery", "ipquery.io"),
+        ("proxycheck", "proxycheck.io"),
+        ("ip_api", "ip-api.com"),
+        ("ip_guide", "ip.guide"),
+        ("ipwho", "ipwho.is"),
+    ):
+        if isinstance(raw.get(k), dict):
+            sources_used.append(label)
+
+    iq = raw.get("ipquery") if isinstance(raw.get("ipquery"), dict) else {}
+    iq_isp = iq.get("isp") if isinstance(iq.get("isp"), dict) else {}
+    iq_loc = iq.get("location") if isinstance(iq.get("location"), dict) else {}
+    iq_risk = iq.get("risk") if isinstance(iq.get("risk"), dict) else {}
+
+    pc_root = raw.get("proxycheck") if isinstance(raw.get("proxycheck"), dict) else {}
+    pc = pc_root.get(exit_ip) if isinstance(pc_root.get(exit_ip), dict) else {}
+    pc_cur = pc.get("currency") if isinstance(pc.get("currency"), dict) else {}
+
+    ia = raw.get("ip_api") if isinstance(raw.get("ip_api"), dict) and raw["ip_api"].get("status") == "success" else {}
+    ig = raw.get("ip_guide") if isinstance(raw.get("ip_guide"), dict) else {}
+    ig_net = ig.get("network") if isinstance(ig.get("network"), dict) else {}
+    ig_as = ig_net.get("autonomous_system") if isinstance(ig_net.get("autonomous_system"), dict) else {}
+    ig_loc = ig.get("location") if isinstance(ig.get("location"), dict) else {}
+
+    iw = raw.get("ipwho") if isinstance(raw.get("ipwho"), dict) and raw["ipwho"].get("success") else {}
+    iw_conn = iw.get("connection") if isinstance(iw.get("connection"), dict) else {}
+    iw_tz = iw.get("timezone") if isinstance(iw.get("timezone"), dict) else {}
+
+    country_code = (
+        ia.get("countryCode")
+        or pc.get("isocode")
+        or iq_loc.get("country_code")
+        or iw.get("country_code")
+        or ""
+    ).strip().upper()
+    country_zh = (ia.get("country") or "").strip()
+    country_en = (pc.get("country") or iq_loc.get("country") or iw.get("country") or ig_loc.get("country") or "").strip()
+    region_zh = (ia.get("regionName") or "").strip()
+    region_en = (pc.get("region") or iq_loc.get("state") or iw.get("region") or "").strip()
+    city_zh = (ia.get("city") or "").strip()
+    city_en = (pc.get("city") or iq_loc.get("city") or iw.get("city") or ig_loc.get("city") or "").strip()
+    postal = (pc.get("postcode") or iw.get("postal") or ia.get("zip") or iq_loc.get("zipcode") or "").strip()
+    timezone = (pc.get("timezone") or iq_loc.get("timezone") or iw_tz.get("id") or ig_loc.get("timezone") or "").strip()
+    utc_offset = (iw_tz.get("utc") or "").strip()
+    lat = iq_loc.get("latitude") or pc.get("latitude") or iw.get("latitude") or ig_loc.get("latitude")
+    lon = iq_loc.get("longitude") or pc.get("longitude") or iw.get("longitude") or ig_loc.get("longitude")
+    latlon = ("%.4f, %.4f" % (float(lat), float(lon))) if (lat is not None and lon is not None) else ""
+    currency = ("%s (%s)" % (pc_cur.get("code"), pc_cur.get("name"))).strip() if pc_cur.get("code") else ""
+
+    asn_raw = (
+        pc.get("asn")
+        or iq_isp.get("asn")
+        or (str(ig_as.get("asn")) if ig_as.get("asn") else "")
+        or (str(iw_conn.get("asn")) if iw_conn.get("asn") else "")
+        or ping0_asn
+        or ""
+    ).strip()
+    if asn_raw and not asn_raw.upper().startswith("AS") and asn_raw.isdigit():
+        asn_raw = "AS" + asn_raw
+    asn_name = (ig_as.get("name") or ia.get("as") or "").strip()
+    asn_country = (ig_as.get("country") or "").strip().upper()
+    asn_rir = (ig_as.get("rir") or "").strip().upper()
+    isp = (ia.get("isp") or iq_isp.get("isp") or pc.get("provider") or iw_conn.get("isp") or "").strip()
+    org = (ia.get("org") or pc.get("organisation") or iq_isp.get("org") or ig_as.get("organization") or ping0_org or "").strip()
+    cidr = (pc.get("range") or ig_net.get("cidr") or "").strip()
+    domain = (iw_conn.get("domain") or "").strip()
+    reverse_dns = (ia.get("reverse") or "").strip()
+
+    iq_score = int(iq_risk["risk_score"]) if isinstance(iq_risk.get("risk_score"), (int, float)) else -1
+    pc_score = int(pc["risk"]) if isinstance(pc.get("risk"), (int, float)) else -1
+    pc_type = (pc.get("type") or "").strip()
+
+    is_datacenter = bool(iq_risk.get("is_datacenter")) or bool(ia.get("hosting")) or pc_type.lower() in ("hosting", "datacenter", "vpn")
+    is_proxy = bool(iq_risk.get("is_proxy")) or bool(ia.get("proxy")) or str(pc.get("proxy") or "").lower() == "yes"
+    is_vpn = bool(iq_risk.get("is_vpn")) or pc_type.lower() == "vpn"
+    is_tor = bool(iq_risk.get("is_tor"))
+    is_mobile = bool(iq_risk.get("is_mobile")) or bool(ia.get("mobile"))
+
+    if asn_country and country_code:
+        if asn_country == country_code:
+            native_status = "原生 IP"
+            native_detail = "ASN 注册国(%s)与落地国家一致" % country_code
+        else:
+            native_status = "广播 IP"
+            native_detail = "ASN 注册国 %s → 实际落地 %s" % (asn_country, country_code)
+    else:
+        native_status = "待确认"
+        native_detail = "缺少 ASN 注册国家对比数据"
+
+    if is_mobile:
+        usage_type = "移动蜂窝 / 家宽 IP"
+    elif pc_type.lower() == "residential" or (pc_type == "" and not is_datacenter and not is_proxy and not is_vpn):
+        usage_type = "住宅宽带 IP" if (pc_type.lower() == "residential") else "常规/未知类型"
+    elif is_datacenter and pc_type.lower() == "business":
+        usage_type = "IDC 机房 / 商宽 (Business)"
+    elif is_datacenter:
+        usage_type = "IDC 机房 / 数据中心"
+    elif pc_type:
+        usage_type = pc_type
+    else:
+        usage_type = "未知"
+
+    # 综合纯净度评分：基础分 100 - 第三方风险分峰值 - 匿名/机房特征扣分
+    vendor_risk = max(iq_score if iq_score >= 0 else 0, pc_score if pc_score >= 0 else 0)
+    penalty = vendor_risk
+    reasons = []
+    if iq_score >= 0 or pc_score >= 0:
+        reasons.append("风控分 ipquery=%s / proxycheck=%s" % (
+            iq_score if iq_score >= 0 else "-",
+            pc_score if pc_score >= 0 else "-",
+        ))
+    if is_tor:
+        penalty += 40
+        reasons.append("Tor 出口")
+    if is_proxy:
+        penalty += 20
+        reasons.append("被标记为 Proxy 代理")
+    if is_vpn:
+        penalty += 18
+        reasons.append("被标记为 VPN")
+    if is_datacenter:
+        penalty += 15
+        reasons.append("IDC 机房属性")
+    elif pc_type.lower() == "business":
+        penalty += 5
+        reasons.append("商宽属性(Business)")
+    if native_status == "广播 IP":
+        penalty += 8
+        reasons.append("跨国广播 IP (%s→%s)" % (asn_country, country_code))
+    purity_score = max(0, min(100, 100 - penalty))
+    if purity_score >= 85:
+        purity_grade = "极度纯净"
+    elif purity_score >= 70:
+        purity_grade = "纯净"
+    elif purity_score >= 50:
+        purity_grade = "中性"
+    else:
+        purity_grade = "高风险"
+
+    loc_parts = [x for x in (country_zh or country_en, region_zh or region_en, city_zh or city_en) if x]
+    loc_zh = " · ".join(dict.fromkeys(loc_parts))
+    if ping0_loc and not loc_zh:
+        loc_zh = ping0_loc
+
+    return {
+        "ip": exit_ip,
+        "ipv4": exit_ipv4 if (exit_ipv4 and exit_ipv4 != exit_ip) else "",
+        "ipVersion": "IPv6" if ":" in exit_ip else "IPv4",
+        "proxyConnected": proxy_connected,
+        "ipSource": ip_source,
+        "proxyError": proxy_err,
+        "latencyMs": latency_ms,
+        "nodeType": node_type,
+        "server": server,
+        "serverPort": server_port,
+        "country": country_en or country_zh,
+        "countryCode": country_code,
+        "locationZh": loc_zh,
+        "region": region_en or region_zh,
+        "city": city_en or city_zh,
+        "postal": postal,
+        "timezone": timezone,
+        "utcOffset": utc_offset,
+        "latLon": latlon,
+        "currency": currency,
+        "cidr": cidr,
+        "asn": asn_raw,
+        "asnName": asn_name,
+        "asnCountry": asn_country,
+        "asnRir": asn_rir,
+        "isp": isp,
+        "org": org,
+        "domain": domain,
+        "reverseDns": reverse_dns,
+        "ping0GeoOk": ping0_geo_ok,
+        "ping0Location": ping0_loc,
+        "ping0Asn": ping0_asn,
+        "ping0Org": ping0_org,
+        "ping0Url": "https://ping0.cc/ip/" + urllib.parse.quote(exit_ip),
+        "ipqueryRisk": iq_score,
+        "proxycheckRisk": pc_score,
+        "proxycheckType": pc_type,
+        "isDatacenter": is_datacenter,
+        "isProxy": is_proxy,
+        "isVpn": is_vpn,
+        "isTor": is_tor,
+        "isMobile": is_mobile,
+        "nativeStatus": native_status,
+        "nativeDetail": native_detail,
+        "usageType": usage_type,
+        "purityScore": purity_score,
+        "purityGrade": purity_grade,
+        "riskSummary": " · ".join(reasons) if reasons else "未见异常风险标记",
+        "sourcesUsed": sources_used,
+        "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1954,6 +2363,10 @@ def main():
     p5.add_argument("--write", default="", help="把节点池写进这个文件的 profile.json")
     p4 = sub.add_parser("stats")
     p4.add_argument("--reset", action="store_true")
+    p6 = sub.add_parser("ipcheck")
+    p6.add_argument("--node", default="")
+    p6.add_argument("--ip", default="")
+    p6.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
     try:
@@ -2094,6 +2507,20 @@ def main():
             else:
                 print("\n节点池（可直接粘进「节点/节点池」框）：")
                 print("|".join(nodes))
+            return 0
+        if a.cmd == "ipcheck":
+            rep = inspect_node_ip_purity(node_spec=a.node, ip_override=a.ip)
+            if a.json:
+                print(json.dumps(rep, ensure_ascii=True))
+            else:
+                print("出口IP: %s (%s) [%s]" % (rep["ip"], rep["ipVersion"], rep["ipSource"]))
+                print("纯净度: %d/100 [%s] | %s | %s" % (
+                    rep["purityScore"], rep["purityGrade"], rep["nativeStatus"], rep["usageType"]))
+                print("归属地: %s (%s) | 时区: %s" % (rep["locationZh"], rep["countryCode"], rep["timezone"]))
+                print("ASN/ISP: %s | %s | %s" % (rep["asn"], rep["isp"], rep["org"]))
+                if rep["ping0GeoOk"]:
+                    print("ping0.cc/geo: %s | %s | %s" % (rep["ping0Location"], rep["ping0Asn"], rep["ping0Org"]))
+                print("风控明细: %s" % rep["riskSummary"])
             return 0
         if a.cmd == "stats":
             if a.reset:

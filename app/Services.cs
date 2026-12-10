@@ -371,14 +371,22 @@ public static class Store
         return list;
     }
 
+    static readonly object _nodesLock = new();
+
     public static void SaveNodes(List<NodeEntry> nodes)
-        => Json.Write(Paths.NodesFile, nodes);
+    {
+        lock (_nodesLock)
+        {
+            var tmp = Paths.NodesFile + ".tmp";
+            Json.Write(tmp, nodes);
+            File.Move(tmp, Paths.NodesFile, true);
+        }
+    }
 }
 
 public static class Py
 {
-    /// <summary>跑 python 脚本，返回 (退出码, 标准输出, 标准错误)。</summary>
-    public static (int code, string stdout, string stderr) Run(string script, params string[] args)
+    static ProcessStartInfo MakePsi(string script, string[] args)
     {
         var psi = new ProcessStartInfo("python")
         {
@@ -393,7 +401,13 @@ public static class Py
         psi.Environment["PYTHONUTF8"] = "1";
         psi.ArgumentList.Add(script);
         foreach (var a in args) psi.ArgumentList.Add(a);
+        return psi;
+    }
 
+    /// <summary>跑 python 脚本，返回 (退出码, 标准输出, 标准错误)。</summary>
+    public static (int code, string stdout, string stderr) Run(string script, params string[] args)
+    {
+        var psi = MakePsi(script, args);
         try
         {
             using var p = Process.Start(psi)!;
@@ -401,6 +415,45 @@ public static class Py
             var se = p.StandardError.ReadToEnd();
             p.WaitForExit(120_000);
             return (p.HasExited ? p.ExitCode : -1, so, se);
+        }
+        catch (Exception e)
+        {
+            return (-1, "", e.Message);
+        }
+    }
+
+    /// <summary>支持取消令牌的异步 python 调用（用户切换节点时可立即终止旧检测）。</summary>
+    public static async Task<(int code, string stdout, string stderr)> RunAsync(
+        string script, CancellationToken ct, params string[] args)
+    {
+        var psi = MakePsi(script, args);
+        try
+        {
+            using var p = Process.Start(psi)!;
+            var soTask = p.StandardOutput.ReadToEndAsync(ct);
+            var seTask = p.StandardError.ReadToEndAsync(ct);
+            using var reg = ct.Register(() =>
+            {
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            });
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(35_000);
+            try
+            {
+                await p.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+                throw;
+            }
+            var so = await soTask.ConfigureAwait(false);
+            var se = await seTask.ConfigureAwait(false);
+            return (p.HasExited ? p.ExitCode : -1, so, se);
+        }
+        catch (OperationCanceledException)
+        {
+            return (-2, "", "canceled");
         }
         catch (Exception e)
         {

@@ -160,6 +160,60 @@ public sealed class HealthOverviewRow
     public bool IsDanger => Score < 60;
 }
 
+public sealed class IpPurityReport
+{
+    public string ip { get; set; } = "";
+    public string ipv4 { get; set; } = "";
+    public string ipVersion { get; set; } = "";
+    public bool proxyConnected { get; set; }
+    public string ipSource { get; set; } = "";
+    public string proxyError { get; set; } = "";
+    public int latencyMs { get; set; }
+    public string nodeType { get; set; } = "";
+    public string server { get; set; } = "";
+    public int serverPort { get; set; }
+    public string country { get; set; } = "";
+    public string countryCode { get; set; } = "";
+    public string locationZh { get; set; } = "";
+    public string region { get; set; } = "";
+    public string city { get; set; } = "";
+    public string postal { get; set; } = "";
+    public string timezone { get; set; } = "";
+    public string utcOffset { get; set; } = "";
+    public string latLon { get; set; } = "";
+    public string currency { get; set; } = "";
+    public string cidr { get; set; } = "";
+    public string asn { get; set; } = "";
+    public string asnName { get; set; } = "";
+    public string asnCountry { get; set; } = "";
+    public string asnRir { get; set; } = "";
+    public string isp { get; set; } = "";
+    public string org { get; set; } = "";
+    public string domain { get; set; } = "";
+    public string reverseDns { get; set; } = "";
+    public bool ping0GeoOk { get; set; }
+    public string ping0Location { get; set; } = "";
+    public string ping0Asn { get; set; } = "";
+    public string ping0Org { get; set; } = "";
+    public string ping0Url { get; set; } = "";
+    public int ipqueryRisk { get; set; } = -1;
+    public int proxycheckRisk { get; set; } = -1;
+    public string proxycheckType { get; set; } = "";
+    public bool isDatacenter { get; set; }
+    public bool isProxy { get; set; }
+    public bool isVpn { get; set; }
+    public bool isTor { get; set; }
+    public bool isMobile { get; set; }
+    public string nativeStatus { get; set; } = "";
+    public string nativeDetail { get; set; } = "";
+    public string usageType { get; set; } = "";
+    public int purityScore { get; set; }
+    public string purityGrade { get; set; } = "";
+    public string riskSummary { get; set; } = "";
+    public List<string> sourcesUsed { get; set; } = new();
+    public string checkedAt { get; set; } = "";
+}
+
 public sealed class NodeEntry
 {
     public string name { get; set; } = "";
@@ -171,6 +225,7 @@ public sealed class NodeEntry
     public int? delayMs { get; set; }
     public string status { get; set; } = "";
     public string testedAt { get; set; } = "";
+    public IpPurityReport? ipInfo { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string LatencyText => delayMs > 0

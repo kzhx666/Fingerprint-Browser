@@ -124,14 +124,24 @@ public static class NodePickerDialog
         };
         var btnOpenPing0 = new Button
         {
-            Content = "ping0.cc ↗",
+            Content = "ping0 ↗",
             Style = Application.Current.Resources["BtnGhost"] as Style,
-            Padding = new Thickness(10, 5, 10, 5),
+            Padding = new Thickness(9, 5, 9, 5),
+            Margin = new Thickness(0, 0, 4, 0),
             ToolTip = "在系统浏览器中打开当前 IP 的 ping0.cc 完整详情页",
+            IsEnabled = false
+        };
+        var btnOpenIpx = new Button
+        {
+            Content = "ipx.al ↗",
+            Style = Application.Current.Resources["BtnGhost"] as Style,
+            Padding = new Thickness(9, 5, 9, 5),
+            ToolTip = "在系统浏览器中打开当前 IP 的 ipx.al 健康报告页",
             IsEnabled = false
         };
         rBtns.Children.Add(btnRecheck);
         rBtns.Children.Add(btnOpenPing0);
+        rBtns.Children.Add(btnOpenIpx);
         DockPanel.SetDock(rBtns, Dock.Right);
         rHeader.Children.Add(rBtns);
 
@@ -293,6 +303,7 @@ public static class NodePickerDialog
         NodeEntry? activeNode = null;
         CancellationTokenSource? inspectCts = null;
         string? lastPing0Url = null;
+        string? lastIpxUrl = null;
 
         static string FormatRowBadge(IpPurityReport r)
             => r.sharedDevicesIp > 0
@@ -354,7 +365,11 @@ public static class NodePickerDialog
             lastPing0Url = string.IsNullOrWhiteSpace(r.ping0Url)
                 ? (string.IsNullOrWhiteSpace(r.ip) ? null : $"https://ping0.cc/ip/{Uri.EscapeDataString(r.ip)}")
                 : r.ping0Url;
+            lastIpxUrl = string.IsNullOrWhiteSpace(r.ipxUrl)
+                ? (string.IsNullOrWhiteSpace(r.ip) ? null : $"https://ipx.al/{Uri.EscapeDataString(r.ip)}")
+                : r.ipxUrl;
             btnOpenPing0.IsEnabled = !string.IsNullOrEmpty(lastPing0Url);
+            btnOpenIpx.IsEnabled = !string.IsNullOrEmpty(lastIpxUrl);
 
             // 1. 顶部纯净度评分横幅
             var (scoreFg, scoreBg) = r.purityScore >= 85 ? (ResBrush("B_Green"), ResBrush("B_GreenSoft"))
@@ -476,6 +491,34 @@ public static class NodePickerDialog
             var isRes = r.usageType.Contains("家宽") || r.usageType.Contains("住宅") || r.usageType.Contains("移动");
             AddBadge(r.usageType, isRes ? "B_Green" : "B_Accent", isRes ? "B_GreenSoft" : "B_AccentSoft");
 
+            if (r.ipxOk)
+            {
+                AddBadge($"ipx.al: {r.ipxScore}分({r.ipxGrade})",
+                    r.ipxScore >= 80 ? "B_Green" : r.ipxScore >= 65 ? "B_Accent" : r.ipxScore >= 50 ? "B_Amber" : "B_Red",
+                    r.ipxScore >= 80 ? "B_GreenSoft" : r.ipxScore >= 65 ? "B_AccentSoft" : r.ipxScore >= 50 ? "B_AmberSoft" : "B_RedSoft",
+                    r.ipxSummary);
+                if (r.ipxHumanPct >= 0)
+                    AddBadge($"人类流量: {r.ipxHumanPct:0.1}%",
+                        r.ipxHumanPct >= 75 ? "B_Green" : r.ipxHumanPct >= 50 ? "B_Amber" : "B_Red",
+                        r.ipxHumanPct >= 75 ? "B_GreenSoft" : r.ipxHumanPct >= 50 ? "B_AmberSoft" : "B_RedSoft",
+                        $"Cloudflare Radar 人类 {r.ipxHumanPct:0.1}% / Bot {100.0 - r.ipxHumanPct:0.1}%");
+                if (r.ipxPseudoResi)
+                    AddBadge("疑似伪家宽", "B_Red", "B_RedSoft", "ipx.al 判定存在伪家宽特征");
+                if (r.ipxDnsblHits > 0)
+                    AddBadge($"DNSBL命中: {r.ipxDnsblHits}/{r.ipxDnsblTotal}", "B_Red", "B_RedSoft");
+            }
+            if (r.ippureOk)
+            {
+                if (r.ippureFraudScore >= 0)
+                    AddBadge($"IPPure系数: {r.ippureFraudScore}%",
+                        r.ippureFraudScore <= 15 ? "B_Green" : r.ippureFraudScore <= 40 ? "B_Accent" : r.ippureFraudScore <= 70 ? "B_Amber" : "B_Red",
+                        r.ippureFraudScore <= 15 ? "B_GreenSoft" : r.ippureFraudScore <= 40 ? "B_AccentSoft" : r.ippureFraudScore <= 70 ? "B_AmberSoft" : "B_RedSoft",
+                        "IPPure fraudScore 风险系数（越低越纯净）");
+                AddBadge(r.ippureIsResidential ? "IPPure: 住宅IP" : "IPPure: 机房IP",
+                    r.ippureIsResidential ? "B_Green" : "B_Amber",
+                    r.ippureIsResidential ? "B_GreenSoft" : "B_AmberSoft",
+                    "来自 my.ippure.com/v1/info 的 IP 属性判断");
+            }
             if (r.ipqueryRisk >= 0)
                 AddBadge($"ipquery风控: {r.ipqueryRisk}", r.ipqueryRisk >= 50 ? "B_Red" : r.ipqueryRisk >= 20 ? "B_Amber" : "B_Green",
                     r.ipqueryRisk >= 50 ? "B_RedSoft" : r.ipqueryRisk >= 20 ? "B_AmberSoft" : "B_GreenSoft");
@@ -642,6 +685,30 @@ public static class NodePickerDialog
             exitStack.Children.Add(kvPing);
             detailPanel.Children.Add(MakeCard("出口 IP 与 ping0.cc 实测", exitStack));
 
+            // 3.5. ipx.al & IPPure 多库交叉验证卡片
+            if (r.ipxOk || r.ippureOk)
+            {
+                var kvMulti = NewKvGrid();
+                if (r.ipxOk)
+                {
+                    var tp = string.IsNullOrWhiteSpace(r.ipxType) ? "-" : r.ipxType;
+                    var nt = string.IsNullOrWhiteSpace(r.ipxNative) ? "-" : r.ipxNative;
+                    AddKvRow(kvMulti, "ipx.al 评分", $"{r.ipxScore} / 100（{r.ipxGrade}） | 类型: {tp} | {nt}{(r.ipxPseudoResi ? " | ⚠ 疑似伪家宽" : "")}");
+                    if (r.ipxHumanPct >= 0)
+                        AddKvRow(kvMulti, "人机流量比", $"人类 {r.ipxHumanPct:0.1}%  /  Bot {100.0 - r.ipxHumanPct:0.1}%（Cloudflare Radar）");
+                    AddKvRow(kvMulti, "黑名单/暴露",
+                        $"DNSBL 命中 {r.ipxDnsblHits}/{r.ipxDnsblTotal}  |  开放端口 {(string.IsNullOrWhiteSpace(r.ipxOpenPorts) ? "无" : r.ipxOpenPorts)}  |  漏洞 {r.ipxVulns}");
+                    if (!string.IsNullOrWhiteSpace(r.ipxSummary))
+                        AddKvRow(kvMulti, "ipx.al 诊断", r.ipxSummary);
+                }
+                if (r.ippureOk)
+                {
+                    AddKvRow(kvMulti, "IPPure 评估",
+                        $"IPPure 系数 {(r.ippureFraudScore >= 0 ? r.ippureFraudScore + "%" : "-")}  |  属性: {(r.ippureIsResidential ? "住宅 IP" : "机房 IP")}  |  来源: {(r.ippureIsBroadcast ? "广播 IP" : "原生 IP")}");
+                }
+                detailPanel.Children.Add(MakeCard("ipx.al 与 IPPure 多库交叉体检", kvMulti));
+            }
+
             // 4. 全量归属地与网络情报明细
             var kvDetail = NewKvGrid();
             AddKvRow(kvDetail, "归属地(中文)", string.IsNullOrWhiteSpace(r.countryCode) ? r.locationZh : $"{r.locationZh} ({r.countryCode})");
@@ -678,11 +745,13 @@ public static class NodePickerDialog
             inspectCts = cts;
 
             lastPing0Url = null;
+            lastIpxUrl = null;
             btnOpenPing0.IsEnabled = false;
-            inspectStatus.Text = "正在探测出口 IP 并查询 ping0 / 多源风控 …";
+            btnOpenIpx.IsEnabled = false;
+            inspectStatus.Text = "正在探测出口 IP 并查询 ping0 / ipx.al / IPPure / 多源风控 …";
             RenderPlaceholder($"正在检测：{node.name}",
-                "1. 启动临时 sing-box 通道测量节点真实出口 IP 与延迟；\n" +
-                "2. 并发聚合 ping0.cc/geo、ipquery.io、proxycheck.io、ip-api.com、ip.guide、ipwho.is 情报。\n\n通常耗时 2~5 秒，切换其他节点可立即取消。");
+                "1. 启动临时 sing-box 通道测量节点真实出口 IP、ping0.cc/geo 与 IPPure 实测；\n" +
+                "2. 并发聚合 ipx.al（健康分/DNSBL/伪家宽/Cloudflare Radar 人机比）、ipquery、proxycheck、ip-api、ip.guide、ipwho.is。\n\n通常耗时 2~5 秒，切换其他节点可立即取消。");
 
             try
             {
@@ -734,6 +803,15 @@ public static class NodePickerDialog
             if (!string.IsNullOrEmpty(lastPing0Url))
             {
                 try { Process.Start(new ProcessStartInfo(lastPing0Url) { UseShellExecute = true }); }
+                catch { }
+            }
+        };
+
+        btnOpenIpx.Click += (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(lastIpxUrl))
+            {
+                try { Process.Start(new ProcessStartInfo(lastIpxUrl) { UseShellExecute = true }); }
                 catch { }
             }
         };

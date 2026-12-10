@@ -1984,6 +1984,11 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     ping0_loc = ""
     ping0_asn = ""
     ping0_org = ""
+    ippure_ok = False
+    ippure_ip = ""
+    ippure_fraud = -1
+    ippure_res = False
+    ippure_broad = False
 
     if node_spec:
         resolved = resolve_node_spec(node_spec)
@@ -2043,9 +2048,13 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
                                         def _q_ipv4():
                                             return _curl_text("https://api.ipify.org", timeout=7, proxy_url=px)
 
-                                        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                                        def _q_ippure():
+                                            return _curl_text("https://my.ippure.com/v1/info", timeout=7, proxy_url=px)
+
+                                        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
                                             f_p0 = ex.submit(_q_ping0)
                                             f_v4 = ex.submit(_q_ipv4)
+                                            f_ip_pure = ex.submit(_q_ippure)
                                             try:
                                                 p0_txt = (f_p0.result() or "").strip()
                                                 if p0_txt and "<html" not in p0_txt.lower():
@@ -2072,6 +2081,22 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
                                             except Exception as e2:  # noqa: BLE001
                                                 if not proxy_err:
                                                     proxy_err = str(e2)
+                                            try:
+                                                ip_pure_raw = json.loads((f_ip_pure.result() or "").strip() or "{}")
+                                                if isinstance(ip_pure_raw, dict) and _is_valid_ip(ip_pure_raw.get("ip")):
+                                                    ippure_ok = True
+                                                    ippure_ip = (ip_pure_raw.get("ip") or "").strip()
+                                                    if isinstance(ip_pure_raw.get("fraudScore"), (int, float)):
+                                                        ippure_fraud = int(ip_pure_raw["fraudScore"])
+                                                    ippure_res = bool(ip_pure_raw.get("isResidential"))
+                                                    ippure_broad = bool(ip_pure_raw.get("isBroadcast"))
+                                                    if not exit_ip:
+                                                        exit_ip = ippure_ip
+                                                    if not proxy_connected:
+                                                        proxy_connected = True
+                                                        latency_ms = int((time.time() - t0) * 1000)
+                                            except Exception:
+                                                pass
                                         if not exit_ip:
                                             try:
                                                 txt = _curl_text("http://ip-api.com/json/?fields=query", timeout=7, proxy_url=px)
@@ -2114,15 +2139,16 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
 
     ip_source = "代理实测真实出口" if proxy_connected else "节点服务器接入 IP（代理未连通）"
     urls = {
-        "ipquery": "https://api.ipquery.io/" + urllib.parse.quote(exit_ip),
-        "proxycheck": "https://proxycheck.io/v2/%s?vpn=3&asn=1&risk=2&seen=1&days=7" % urllib.parse.quote(exit_ip),
-        "ip_api": "http://ip-api.com/json/%s?fields=status,country,countryCode,regionName,city,zip,isp,org,as,asname,reverse,mobile,proxy,hosting,query&lang=zh-CN" % urllib.parse.quote(exit_ip),
-        "ip_guide": "https://ip.guide/" + urllib.parse.quote(exit_ip),
-        "ipwho": "https://ipwho.is/" + urllib.parse.quote(exit_ip),
+        "ipquery": ("https://api.ipquery.io/" + urllib.parse.quote(exit_ip), 7),
+        "proxycheck": ("https://proxycheck.io/v2/%s?vpn=3&asn=1&risk=2&seen=1&days=7" % urllib.parse.quote(exit_ip), 7),
+        "ip_api": ("http://ip-api.com/json/%s?fields=status,country,countryCode,regionName,city,zip,isp,org,as,asname,reverse,mobile,proxy,hosting,query&lang=zh-CN" % urllib.parse.quote(exit_ip), 7),
+        "ip_guide": ("https://ip.guide/" + urllib.parse.quote(exit_ip), 7),
+        "ipwho": ("https://ipwho.is/" + urllib.parse.quote(exit_ip), 7),
+        "ipx": ("https://ipx.al/api/report/" + urllib.parse.quote(exit_ip), 10),
     }
     raw = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
-        futs = {k: ex.submit(_curl_json, u, 7) for k, u in urls.items()}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {k: ex.submit(_curl_json, u, to_s) for k, (u, to_s) in urls.items()}
         for k, f in futs.items():
             try:
                 raw[k] = f.result()
@@ -2132,7 +2158,10 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     sources_used = []
     if ping0_geo_ok:
         sources_used.append("ping0.cc/geo")
+    if ippure_ok:
+        sources_used.append("IPPure")
     for k, label in (
+        ("ipx", "ipx.al"),
         ("ipquery", "ipquery.io"),
         ("proxycheck", "proxycheck.io"),
         ("ip_api", "ip-api.com"),
@@ -2141,6 +2170,36 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     ):
         if isinstance(raw.get(k), dict):
             sources_used.append(label)
+
+    ix = raw.get("ipx") if isinstance(raw.get("ipx"), dict) and isinstance(raw["ipx"].get("health"), dict) else {}
+    ix_health = ix.get("health") if isinstance(ix.get("health"), dict) else {}
+    ix_native = ix.get("native") if isinstance(ix.get("native"), dict) else {}
+    ix_type = ix.get("type") if isinstance(ix.get("type"), dict) else {}
+    ix_net = ix.get("network") if isinstance(ix.get("network"), dict) else {}
+    ix_dnsbl = ix.get("dnsbl") if isinstance(ix.get("dnsbl"), dict) else {}
+    ix_exp = ix.get("exposure") if isinstance(ix.get("exposure"), dict) else {}
+    ix_rdap = ix.get("rdap") if isinstance(ix.get("rdap"), dict) else {}
+
+    ipx_ok = bool(ix_health)
+    ipx_score = int(ix_health["score"]) if isinstance(ix_health.get("score"), (int, float)) else -1
+    ipx_grade = (ix_health.get("grade") or "").strip()
+    ipx_type = (ix_health.get("ipType") or ix_type.get("verdict") or "").strip()
+    ipx_native_raw = (ix_native.get("verdict") or "").strip().lower()
+    ipx_native = "原生 IP" if ipx_native_raw == "native" else ("广播 IP" if ipx_native_raw == "broadcast" else "")
+    ipx_pseudo_resi = bool(ix_type.get("pseudoResi"))
+    ipx_human_pct = float(ix_net["humanPct"]) if isinstance(ix_net.get("humanPct"), (int, float)) else -1.0
+    ix_bl_list = ix_dnsbl.get("list") if isinstance(ix_dnsbl.get("list"), list) else []
+    ipx_dnsbl_total = len(ix_bl_list)
+    ipx_dnsbl_hits = sum(1 for item in ix_bl_list if isinstance(item, dict) and (item.get("status") or "").lower() not in ("clean", ""))
+    ix_ports_list = ix_exp.get("ports") if isinstance(ix_exp.get("ports"), list) else []
+    ipx_open_ports = ", ".join(str(p) for p in ix_ports_list)
+    ipx_vulns = int(ix_exp["vulns"]) if isinstance(ix_exp.get("vulns"), (int, float)) else 0
+    ix_items = ix_health.get("items") if isinstance(ix_health.get("items"), list) else []
+    ipx_summary = " · ".join(
+        str(it.get("label") or "").strip()
+        for it in ix_items[:6]
+        if isinstance(it, dict) and it.get("label")
+    )
 
     iq = raw.get("ipquery") if isinstance(raw.get("ipquery"), dict) else {}
     iq_isp = iq.get("isp") if isinstance(iq.get("isp"), dict) else {}
@@ -2194,12 +2253,12 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     ).strip()
     if asn_raw and not asn_raw.upper().startswith("AS") and asn_raw.isdigit():
         asn_raw = "AS" + asn_raw
-    asn_name = (ig_as.get("name") or ia.get("as") or "").strip()
-    asn_country = (ig_as.get("country") or "").strip().upper()
-    asn_rir = (ig_as.get("rir") or "").strip().upper()
+    asn_name = (ig_as.get("name") or ix.get("org") or ia.get("as") or "").strip()
+    asn_country = (ig_as.get("country") or ix_native.get("regCountry") or "").strip().upper()
+    asn_rir = (ig_as.get("rir") or ix_native.get("rir") or "").strip().upper()
     isp = (ia.get("isp") or iq_isp.get("isp") or pc.get("provider") or iw_conn.get("isp") or "").strip()
     org = (ia.get("org") or pc.get("organisation") or iq_isp.get("org") or ig_as.get("organization") or ping0_org or "").strip()
-    cidr = (pc.get("range") or ig_net.get("cidr") or "").strip()
+    cidr = (pc.get("range") or ig_net.get("cidr") or ix_rdap.get("cidr") or "").strip()
     domain = (iw_conn.get("domain") or "").strip()
     reverse_dns = (ia.get("reverse") or pc.get("hostname") or "").strip()
 
@@ -2223,6 +2282,9 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
         else:
             native_status = "广播 IP"
             native_detail = "ASN 注册国 %s → 实际落地 %s" % (asn_country, country_code)
+    elif ipx_native:
+        native_status = ipx_native
+        native_detail = "ipx.al 多库判定 (%s)" % (ix_native.get("useCountry") or country_code or "-")
     else:
         native_status = "待确认"
         native_detail = "缺少 ASN 注册国家对比数据"
@@ -2240,15 +2302,25 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     else:
         usage_type = "未知"
 
-    # 综合纯净度评分：基础分 100 - 第三方风险分峰值 - 匿名/机房特征扣分
-    vendor_risk = max(iq_score if iq_score >= 0 else 0, pc_score if pc_score >= 0 else 0)
+    # 综合纯净度评分：基础分 100 - 第三方风险分峰值 - 匿名/机房/伪家宽/黑名单扣分
+    vendor_risk = max(
+        iq_score if iq_score >= 0 else 0,
+        pc_score if pc_score >= 0 else 0,
+        ippure_fraud if ippure_fraud >= 0 else 0,
+    )
     penalty = vendor_risk
     reasons = []
-    if iq_score >= 0 or pc_score >= 0:
-        reasons.append("风控分 ipquery=%s / proxycheck=%s" % (
-            iq_score if iq_score >= 0 else "-",
-            pc_score if pc_score >= 0 else "-",
-        ))
+    score_bits = []
+    if ipx_ok:
+        score_bits.append("ipx.al=%d(%s)" % (ipx_score, ipx_grade))
+    if ippure_ok and ippure_fraud >= 0:
+        score_bits.append("IPPure=%d%%风险" % ippure_fraud)
+    if iq_score >= 0:
+        score_bits.append("ipquery=%d" % iq_score)
+    if pc_score >= 0:
+        score_bits.append("proxycheck=%d" % pc_score)
+    if score_bits:
+        reasons.append(" · ".join(score_bits))
     if is_tor:
         penalty += 40
         reasons.append("Tor 出口")
@@ -2261,9 +2333,23 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     if is_datacenter:
         penalty += 15
         reasons.append("IDC 机房属性")
+    elif ippure_ok and not ippure_res:
+        penalty += 8
+        reasons.append("IPPure 标记为机房/非住宅")
     elif pc_type.lower() == "business":
         penalty += 5
         reasons.append("商宽属性(Business)")
+    if ipx_pseudo_resi:
+        penalty += 18
+        reasons.append("ipx.al 判定疑似伪家宽")
+    if ipx_dnsbl_hits > 0:
+        penalty += 15
+        reasons.append("DNSBL 命中 %d/%d" % (ipx_dnsbl_hits, ipx_dnsbl_total))
+    if ipx_human_pct >= 0 and ipx_human_pct < 50.0:
+        penalty += 15
+        reasons.append("人类流量偏低 %.1f%%" % ipx_human_pct)
+    elif ipx_human_pct >= 0:
+        reasons.append("人类流量 %.1f%%" % ipx_human_pct)
     if native_status == "广播 IP":
         penalty += 8
         reasons.append("跨国广播 IP (%s→%s)" % (asn_country, country_code))
@@ -2275,6 +2361,8 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
         penalty += 15
         reasons.append("存在 %d 条历史攻击/滥用记录" % attack_count)
     purity_score = max(0, min(100, 100 - penalty))
+    if ipx_score >= 0 and ipx_score < 60:
+        purity_score = min(purity_score, ipx_score + 10)
     if purity_score >= 85:
         purity_grade = "极度纯净"
     elif purity_score >= 70:
@@ -2324,6 +2412,23 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
         "ping0Asn": ping0_asn,
         "ping0Org": ping0_org,
         "ping0Url": "https://ping0.cc/ip/" + urllib.parse.quote(exit_ip),
+        "ippureOk": ippure_ok,
+        "ippureFraudScore": ippure_fraud,
+        "ippureIsResidential": ippure_res,
+        "ippureIsBroadcast": ippure_broad,
+        "ipxOk": ipx_ok,
+        "ipxScore": ipx_score,
+        "ipxGrade": ipx_grade,
+        "ipxType": ipx_type,
+        "ipxNative": ipx_native,
+        "ipxPseudoResi": ipx_pseudo_resi,
+        "ipxHumanPct": ipx_human_pct,
+        "ipxDnsblHits": ipx_dnsbl_hits,
+        "ipxDnsblTotal": ipx_dnsbl_total,
+        "ipxOpenPorts": ipx_open_ports,
+        "ipxVulns": ipx_vulns,
+        "ipxSummary": ipx_summary,
+        "ipxUrl": "https://ipx.al/" + urllib.parse.quote(exit_ip),
         "ipqueryRisk": iq_score,
         "proxycheckRisk": pc_score,
         "proxycheckType": pc_type,

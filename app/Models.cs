@@ -196,6 +196,23 @@ public sealed class IpPurityReport
     public string ping0Asn { get; set; } = "";
     public string ping0Org { get; set; } = "";
     public string ping0Url { get; set; } = "";
+    public bool ippureOk { get; set; }
+    public int ippureFraudScore { get; set; } = -1;
+    public bool ippureIsResidential { get; set; }
+    public bool ippureIsBroadcast { get; set; }
+    public bool ipxOk { get; set; }
+    public int ipxScore { get; set; } = -1;
+    public string ipxGrade { get; set; } = "";
+    public string ipxType { get; set; } = "";
+    public string ipxNative { get; set; } = "";
+    public bool ipxPseudoResi { get; set; }
+    public double ipxHumanPct { get; set; } = -1;
+    public int ipxDnsblHits { get; set; }
+    public int ipxDnsblTotal { get; set; }
+    public string ipxOpenPorts { get; set; } = "";
+    public int ipxVulns { get; set; }
+    public string ipxSummary { get; set; } = "";
+    public string ipxUrl { get; set; } = "";
     public int ipqueryRisk { get; set; } = -1;
     public int proxycheckRisk { get; set; } = -1;
     public string proxycheckType { get; set; } = "";

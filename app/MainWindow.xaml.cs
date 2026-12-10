@@ -2341,16 +2341,19 @@ public partial class MainWindow : Window
             lbNodes.Items.Clear();
             nodeLastIdx = -1;
             var k = (kw ?? "").Trim();
-            foreach (var n in nodes)
+            foreach (var n in NodePickerDialog.SortNodesByPurity(nodes))
             {
                 if (onlyAliveChk.IsChecked == true && !(n.delayMs > 0)) continue;
                 if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
                                  && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
                     continue;
                 int myIdx = lbNodes.Items.Count;
+                var txt = n.ipInfo != null
+                    ? $"[{n.ipInfo.purityScore}分·{n.ipInfo.nativeStatus}] {FormatNodeDisplayWithSpeed(n)}"
+                    : FormatNodeDisplayWithSpeed(n);
                 var chk = new CheckBox
                 {
-                    Content = FormatNodeDisplayWithSpeed(n),
+                    Content = txt,
                     ToolTip = n.label,
                     Tag = n.link,
                     IsChecked = preSet.Contains(n.link),

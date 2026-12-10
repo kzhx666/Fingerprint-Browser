@@ -19,6 +19,26 @@ public static class NodePickerDialog
     static FontFamily ResFont(string key)
         => Application.Current.Resources[key] as FontFamily ?? new FontFamily("Microsoft YaHei UI");
 
+    /// <summary>按 IP 纯净度评分从高到低排序（未检测节点排在后面，保持原顺序）。</summary>
+    public static List<NodeEntry> SortNodesByPurity(IEnumerable<NodeEntry> src)
+        => src.Select((n, idx) => (n, idx))
+              .OrderByDescending(x => x.n.ipInfo != null ? 1 : 0)
+              .ThenByDescending(x => x.n.ipInfo?.purityScore ?? -1)
+              .ThenByDescending(x => x.n.ipInfo?.proxyConnected == true ? 1 : 0)
+              .ThenBy(x => x.n.ipInfo?.latencyMs > 0
+                  ? x.n.ipInfo!.latencyMs
+                  : (x.n.delayMs > 0 ? x.n.delayMs!.Value : int.MaxValue))
+              .ThenBy(x => x.idx)
+              .Select(x => x.n)
+              .ToList();
+
+    static bool IsInsideElement(DependencyObject? source, DependencyObject target)
+    {
+        for (var cur = source; cur != null; cur = VisualTreeHelper.GetParent(cur))
+            if (ReferenceEquals(cur, target)) return true;
+        return false;
+    }
+
     public static string? Show(Window owner, List<NodeEntry> nodes, string currentNodeValue)
     {
         var curLabels = new HashSet<string>(StringComparer.Ordinal);
@@ -63,6 +83,18 @@ public static class NodePickerDialog
         Grid.SetColumn(leftGrid, 0);
 
         var filterBar = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var sortByScoreChk = new CheckBox
+        {
+            Content = "按纯净度高→低",
+            IsChecked = true,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            Foreground = ResBrush("B_Accent"),
+            ToolTip = "将已检测节点按纯净度评分由高到低排列"
+        };
+        DockPanel.SetDock(sortByScoreChk, Dock.Right);
+        filterBar.Children.Add(sortByScoreChk);
+
         var onlyAliveChk = new CheckBox
         {
             Content = "只看已测可用",
@@ -303,12 +335,20 @@ public static class NodePickerDialog
             MinWidth = 110,
             Padding = new Thickness(16, 7, 16, 7)
         };
-        ok.Click += (_, _) =>
+        List<NodeEntry> GetOrderedNodes()
+            => sortByScoreChk.IsChecked == true ? SortNodesByPurity(nodes) : nodes;
+
+        void CommitAndClose()
         {
-            var picked = nodes.Where(n => selectedSet.Contains(n.label)).Select(n => n.label).ToList();
+            var picked = GetOrderedNodes()
+                .Where(n => !string.IsNullOrEmpty(n.label) && selectedSet.Contains(n.label))
+                .Select(n => n.label!)
+                .ToList();
             result = string.Join(Environment.NewLine, picked);
             win.Close();
-        };
+        }
+
+        ok.Click += (_, _) => CommitAndClose();
         rightFoot.Children.Add(cancel);
         rightFoot.Children.Add(ok);
         footBar.Children.Add(rightFoot);
@@ -319,6 +359,7 @@ public static class NodePickerDialog
         CancellationTokenSource? inspectCts = null;
         string? lastPing0Url = null;
         string? lastIpxUrl = null;
+        Action? RenderItems = null;
 
         static string FormatRowBadge(IpPurityReport r)
             => r.sharedDevicesIp > 0
@@ -785,6 +826,8 @@ public static class NodePickerDialog
                         node.ipInfo = rep;
                         _ = Task.Run(() => { try { Store.SaveNodes(nodes); } catch { } });
                         UpdateRowBadge(node);
+                        if (sortByScoreChk.IsChecked == true)
+                            RenderItems?.Invoke();
                         inspectStatus.Text = $"检测完成 · 耗时 {(rep.latencyMs > 0 ? rep.latencyMs + " ms" : "-")}";
                         RenderReport(node, rep);
                         return;
@@ -832,108 +875,140 @@ public static class NodePickerDialog
         };
 
         // ================== 渲染节点列表 ==================
-        void RenderItems(string kw)
+        bool suppressSelChanged = false;
+        void RenderListItems(string kw, bool preserveActive = true)
         {
-            lb.Items.Clear();
-            rowChecks.Clear();
-            rowBadges.Clear();
-            lastIdx = -1;
-            var k = (kw ?? "").Trim();
-            foreach (var n in nodes)
+            suppressSelChanged = true;
+            try
             {
-                if (onlyAliveChk.IsChecked == true && !(n.delayMs > 0)) continue;
-                if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
-                                 && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                int myIdx = lb.Items.Count;
-                var rowPanel = new DockPanel { Margin = new Thickness(2, 2, 2, 2) };
-
-                var chk = new CheckBox
+                lb.Items.Clear();
+                rowChecks.Clear();
+                rowBadges.Clear();
+                lastIdx = -1;
+                var k = (kw ?? "").Trim();
+                ListBoxItem? activeLbi = null;
+                foreach (var n in GetOrderedNodes())
                 {
-                    IsChecked = selectedSet.Contains(n.label ?? ""),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 8, 0)
-                };
-                DockPanel.SetDock(chk, Dock.Left);
-                rowPanel.Children.Add(chk);
+                    if (onlyAliveChk.IsChecked == true && !(n.delayMs > 0)) continue;
+                    if (k.Length > 0 && !(n.label ?? "").Contains(k, StringComparison.OrdinalIgnoreCase)
+                                     && !(n.type ?? "").Contains(k, StringComparison.OrdinalIgnoreCase))
+                        continue;
 
-                var badgeTb = new TextBlock
-                {
-                    FontSize = 11,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 2, 0),
-                    Visibility = Visibility.Collapsed
-                };
-                if (!string.IsNullOrEmpty(n.link))
-                    rowBadges[n.link] = badgeTb;
-                if (n.ipInfo != null)
-                {
-                    badgeTb.Text = FormatRowBadge(n.ipInfo);
-                    badgeTb.Foreground = n.ipInfo.purityScore >= 85 ? ResBrush("B_Green")
-                                      : n.ipInfo.purityScore >= 70 ? ResBrush("B_Accent")
-                                      : n.ipInfo.purityScore >= 50 ? ResBrush("B_Amber")
-                                      : ResBrush("B_Red");
-                    badgeTb.Visibility = Visibility.Visible;
-                }
-                DockPanel.SetDock(badgeTb, Dock.Right);
-                rowPanel.Children.Add(badgeTb);
+                    int myIdx = lb.Items.Count;
+                    var rowPanel = new DockPanel { Margin = new Thickness(2, 2, 2, 2) };
 
-                var disp = n.delayMs > 0
-                    ? $"[{n.delayMs} ms] {n.label}"
-                    : (!string.IsNullOrEmpty(n.status) ? $"[{n.status}] {n.label}" : n.label);
-
-                rowPanel.Children.Add(new TextBlock
-                {
-                    Text = disp,
-                    Foreground = ResBrush("B_Text"),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-
-                var lbi = new ListBoxItem
-                {
-                    Content = rowPanel,
-                    Tag = n,
-                    ToolTip = n.label,
-                    Padding = new Thickness(6, 4, 6, 4),
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch
-                };
-
-                void OnToggle(bool? state)
-                {
-                    if (suppressToggle) return;
-                    bool check = state == true;
-                    if (check) selectedSet.Add(n.label);
-                    else selectedSet.Remove(n.label);
-
-                    if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && lastIdx >= 0 && lastIdx < rowChecks.Count && lastIdx != myIdx)
+                    var chk = new CheckBox
                     {
-                        suppressToggle = true;
-                        int a = Math.Min(lastIdx, myIdx), b = Math.Max(lastIdx, myIdx);
-                        for (int idx = a; idx <= b; idx++)
-                        {
-                            rowChecks[idx].chk.IsChecked = check;
-                            if (check) selectedSet.Add(rowChecks[idx].node.label);
-                            else selectedSet.Remove(rowChecks[idx].node.label);
-                        }
-                        suppressToggle = false;
-                    }
-                    lastIdx = myIdx;
-                    UpdateCount();
-                    lb.SelectedItem = lbi;
-                }
+                        IsChecked = selectedSet.Contains(n.label ?? ""),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 8, 0)
+                    };
+                    DockPanel.SetDock(chk, Dock.Left);
+                    rowPanel.Children.Add(chk);
 
-                chk.Checked += (_, _) => OnToggle(true);
-                chk.Unchecked += (_, _) => OnToggle(false);
-                rowChecks.Add((chk, n));
-                lb.Items.Add(lbi);
+                    var badgeTb = new TextBlock
+                    {
+                        FontSize = 11,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(8, 0, 2, 0),
+                        Visibility = Visibility.Collapsed
+                    };
+                    if (!string.IsNullOrEmpty(n.link))
+                        rowBadges[n.link] = badgeTb;
+                    if (n.ipInfo != null)
+                    {
+                        badgeTb.Text = FormatRowBadge(n.ipInfo);
+                        badgeTb.Foreground = n.ipInfo.purityScore >= 85 ? ResBrush("B_Green")
+                                          : n.ipInfo.purityScore >= 70 ? ResBrush("B_Accent")
+                                          : n.ipInfo.purityScore >= 50 ? ResBrush("B_Amber")
+                                          : ResBrush("B_Red");
+                        badgeTb.Visibility = Visibility.Visible;
+                    }
+                    DockPanel.SetDock(badgeTb, Dock.Right);
+                    rowPanel.Children.Add(badgeTb);
+
+                    var disp = n.delayMs > 0
+                        ? $"[{n.delayMs} ms] {n.label}"
+                        : (!string.IsNullOrEmpty(n.status) ? $"[{n.status}] {n.label}" : n.label);
+
+                    rowPanel.Children.Add(new TextBlock
+                    {
+                        Text = disp,
+                        Foreground = ResBrush("B_Text"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+
+                    var lbi = new ListBoxItem
+                    {
+                        Content = rowPanel,
+                        Tag = n,
+                        ToolTip = $"{n.label}\n（提示：单击预览 IP 详情，双击行直接勾选并加入节点池）",
+                        Padding = new Thickness(6, 4, 6, 4),
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch
+                    };
+
+                    void OnToggle(bool? state)
+                    {
+                        if (suppressToggle) return;
+                        bool check = state == true;
+                        var key = n.label ?? "";
+                        if (check) selectedSet.Add(key);
+                        else selectedSet.Remove(key);
+
+                        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && lastIdx >= 0 && lastIdx < rowChecks.Count && lastIdx != myIdx)
+                        {
+                            suppressToggle = true;
+                            int a = Math.Min(lastIdx, myIdx), b = Math.Max(lastIdx, myIdx);
+                            for (int idx = a; idx <= b; idx++)
+                            {
+                                rowChecks[idx].chk.IsChecked = check;
+                                var rk = rowChecks[idx].node.label ?? "";
+                                if (check) selectedSet.Add(rk);
+                                else selectedSet.Remove(rk);
+                            }
+                            suppressToggle = false;
+                        }
+                        lastIdx = myIdx;
+                        UpdateCount();
+                        lb.SelectedItem = lbi;
+                    }
+
+                    chk.Checked += (_, _) => OnToggle(true);
+                    chk.Unchecked += (_, _) => OnToggle(false);
+                    lbi.MouseDoubleClick += (_, e) =>
+                    {
+                        if (IsInsideElement(e.OriginalSource as DependencyObject, chk)) return;
+                        e.Handled = true;
+                        suppressToggle = true;
+                        chk.IsChecked = true;
+                        selectedSet.Add(n.label ?? "");
+                        suppressToggle = false;
+                        UpdateCount();
+                        CommitAndClose();
+                    };
+                    rowChecks.Add((chk, n));
+                    lb.Items.Add(lbi);
+                    if (preserveActive && ReferenceEquals(n, activeNode))
+                        activeLbi = lbi;
+                }
+                if (activeLbi != null)
+                {
+                    lb.SelectedItem = activeLbi;
+                    lb.ScrollIntoView(activeLbi);
+                }
+                UpdateCount();
             }
-            UpdateCount();
+            finally
+            {
+                suppressSelChanged = false;
+            }
         }
+        RenderItems = () => RenderListItems(searchBox.Text, preserveActive: true);
 
         lb.SelectionChanged += async (_, _) =>
         {
+            if (suppressSelChanged) return;
             if (lb.SelectedItem is ListBoxItem lbi && lbi.Tag is NodeEntry n)
             {
                 activeNode = n;
@@ -945,7 +1020,9 @@ public static class NodePickerDialog
                 else
                 {
                     lastPing0Url = null;
+                    lastIpxUrl = null;
                     btnOpenPing0.IsEnabled = false;
+                    btnOpenIpx.IsEnabled = false;
                     inspectStatus.Text = "未检测（已关闭自动检测）";
                     RenderPlaceholder($"已选中：{n.name}",
                         $"协议：{n.type} | 地址：{n.label}\n\n点击右上角「检测选中」即可通过代理通道检查该节点真实出口 IP 与 ping0/多源纯净度评分。");
@@ -953,18 +1030,19 @@ public static class NodePickerDialog
             }
         };
 
-        RenderItems("");
+        RenderListItems("", preserveActive: false);
         RenderPlaceholder("点击左侧任意节点查看 IP 全部信息",
             "选中节点后，将自动通过代理通道探测真实出口 IP，并实时聚合展示：\n" +
-            "• 综合纯净度评分（0~100）与风险级别\n" +
-            "• ping0.cc 实时定位、ASN 与所属机构识别\n" +
-            "• 原生 IP / 跨国广播 IP 判断（比对 ASN 注册国家与落地国家）\n" +
-            "• 住宅宽带 / 商宽 / IDC 机房 / 移动网络与 VPN/Proxy/Tor 标记\n" +
-            "• 完整归属地、时区、经纬度、CIDR 网段、ISP/Org 与 PTR 信息");
+            "• 综合纯净度评分（0~100）与风险级别（列表默认按评分由高到低排序）\n" +
+            "• ping0.cc、ipx.al、IPPure、ipquery、proxycheck、ip-api、ip.guide、ipwho.is 全量情报\n" +
+            "• 提示：勾选复选框可多选组成故障转移节点池；双击任意节点行可一键添加\n" +
+            "• 点击下方「一键检测已选」支持多线程极速批量评测全部所选节点");
 
-        searchBox.TextChanged += (_, _) => RenderItems(searchBox.Text);
-        onlyAliveChk.Checked += (_, _) => RenderItems(searchBox.Text);
-        onlyAliveChk.Unchecked += (_, _) => RenderItems(searchBox.Text);
+        searchBox.TextChanged += (_, _) => RenderListItems(searchBox.Text, preserveActive: true);
+        onlyAliveChk.Checked += (_, _) => RenderListItems(searchBox.Text, preserveActive: true);
+        onlyAliveChk.Unchecked += (_, _) => RenderListItems(searchBox.Text, preserveActive: true);
+        sortByScoreChk.Checked += (_, _) => RenderListItems(searchBox.Text, preserveActive: true);
+        sortByScoreChk.Unchecked += (_, _) => RenderListItems(searchBox.Text, preserveActive: true);
 
         btnBatchCheck.Click += async (_, _) =>
         {
@@ -1042,6 +1120,8 @@ public static class NodePickerDialog
                             }
                             btnBatchCheck.Content = $"停止检测 ({done}/{total})";
                             inspectStatus.Text = $"批量 {workers} 线程检测中：{done}/{total}（成功 {okCnt} · 失败 {failCnt}）";
+                            if (sortByScoreChk.IsChecked == true && done % 5 == 0)
+                                RenderItems?.Invoke();
                         });
                         if (done % 8 == 0)
                             _ = Task.Run(() => { try { Store.SaveNodes(nodes); } catch { } });
@@ -1063,6 +1143,8 @@ public static class NodePickerDialog
                 btnBatchCheck.IsEnabled = true;
                 cmbWorkers.IsEnabled = true;
                 UpdateCount();
+                if (sortByScoreChk.IsChecked == true)
+                    RenderItems?.Invoke();
                 if (wasCancelled)
                 {
                     inspectStatus.Text = $"已停止批量检测：完成 {done}/{total}（已保存 {okCnt} 条结果）";

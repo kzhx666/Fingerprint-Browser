@@ -131,6 +131,8 @@ public partial class MainWindow : Window
     void RefreshList()
     {
         var prevName = Selected?.Name;
+        var prevChecked = _rows.Where(x => x.IsSelected).Select(x => x.Name)
+                               .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var running = ProcessQuery.ChromeDataDirs();
         var nodes = Store.LoadNodes();
         var nodeByLink = new Dictionary<string, string>();
@@ -224,7 +226,13 @@ public partial class MainWindow : Window
         items = items.OrderByDescending(x => x.IsMaster).ToList();
 
         _rows.Clear();
-        foreach (var r in items) _rows.Add(r);
+        foreach (var r in items)
+        {
+            if (prevChecked.Contains(r.Name)) r.IsSelected = true;
+            r.PropertyChanged += Row_PropertyChanged;
+            _rows.Add(r);
+        }
+        _lastRowCheckIdx = -1;
 
         if (!string.IsNullOrEmpty(prevName))
         {
@@ -245,7 +253,91 @@ public partial class MainWindow : Window
         var suffix = string.IsNullOrEmpty(_filter) ? "" : $"（已过滤，共 {allNames.Count} 个）";
         CountText.Text = $"显示 {_rows.Count} 个{suffix} · 运行中 {runCount} 个";
         UpdateButtons();
+        UpdateSelectionBar();
         UpdateInspector();
+    }
+
+    int _lastRowCheckIdx = -1;
+    bool _suppressSelSync;
+
+    void Row_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!_suppressSelSync && e.PropertyName == nameof(InstanceRow.IsSelected))
+            UpdateSelectionBar();
+    }
+
+    void UpdateSelectionBar()
+    {
+        int cnt = _rows.Count(x => x.IsSelected);
+        BatchActionBar.Visibility = cnt > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BatchSelText.Text = $"已勾选 {cnt} 个实例";
+        BtnBatchStart.Content = cnt > 0 ? $"启动已选 ({cnt})" : "批量启动";
+        BtnBatchStop.Content = cnt > 0 ? $"停止已选 ({cnt})" : "批量停止";
+        _suppressSelSync = true;
+        ChkSelectAll.IsChecked = cnt == 0 ? false : (cnt == _rows.Count && _rows.Count > 0 ? true : null);
+        _suppressSelSync = false;
+    }
+
+    void ChkRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox chk || chk.DataContext is not InstanceRow row) return;
+        int idx = _rows.IndexOf(row);
+        if (idx < 0) return;
+        bool isChecked = chk.IsChecked == true;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && _lastRowCheckIdx >= 0 && _lastRowCheckIdx < _rows.Count && _lastRowCheckIdx != idx)
+        {
+            _suppressSelSync = true;
+            int a = Math.Min(_lastRowCheckIdx, idx), b = Math.Max(_lastRowCheckIdx, idx);
+            for (int i = a; i <= b; i++)
+                _rows[i].IsSelected = isChecked;
+            _suppressSelSync = false;
+            UpdateSelectionBar();
+        }
+        _lastRowCheckIdx = idx;
+    }
+
+    List<string> RequireCheckedInstances(string actionTitle)
+    {
+        var names = _rows.Where(x => x.IsSelected).Select(x => x.Name).ToList();
+        if (names.Count == 0)
+        {
+            MessageBox.Show("请先在列表最左侧勾选至少一个实例。\n（小技巧：支持 Shift+点击复选框连选，或点表头全选当前列表）",
+                            actionTitle, MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        return names;
+    }
+
+    void BtnBatchMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.ContextMenu is not null)
+        {
+            b.ContextMenu.PlacementTarget = b;
+            b.ContextMenu.IsOpen = true;
+        }
+    }
+
+    void BtnBatchSelectAll_Click(object sender, RoutedEventArgs e)
+    {
+        _suppressSelSync = true;
+        foreach (var r in _rows) r.IsSelected = true;
+        _suppressSelSync = false;
+        UpdateSelectionBar();
+    }
+
+    void BtnBatchInvert_Click(object sender, RoutedEventArgs e)
+    {
+        _suppressSelSync = true;
+        foreach (var r in _rows) r.IsSelected = !r.IsSelected;
+        _suppressSelSync = false;
+        UpdateSelectionBar();
+    }
+
+    void BtnBatchClearSel_Click(object sender, RoutedEventArgs e)
+    {
+        _suppressSelSync = true;
+        foreach (var r in _rows) r.IsSelected = false;
+        _suppressSelSync = false;
+        UpdateSelectionBar();
     }
 
     static long Num(string s) => long.TryParse(s, out var v) ? v : 0;
@@ -2673,28 +2765,399 @@ public partial class MainWindow : Window
         MessageBox.Show($"已智能生成全套相容方案：\n\n平台: {prof.platform}\nCPU: {prof.fp_cores}核\n内存: {prof.fp_memory}GB\n分辨率: {prof.fp_screen} (DPR {prof.fp_dpr})\nWebGL: {prof.fp_webgl}\n时区: {prof.timezone}", "智能生成成功");
     }
 
-    // 批量启动 (Batch Launch)
+    // 批量启动 (Batch Launch)：优先只针对勾选实例；无勾选时提示全部启动
     void BtnBatchStart_Click(object sender, RoutedEventArgs e)
     {
-        var names = Store.ListInstances();
-        if (names.Count == 0) return;
-        var r = MessageBox.Show($"确认错峰启动全部 {names.Count} 个环境？", "批量启动", MessageBoxButton.YesNo);
+        var checkedRows = _rows.Where(x => x.IsSelected).ToList();
+        List<string> names;
+        string prompt;
+        if (checkedRows.Count > 0)
+        {
+            names = checkedRows.Where(x => !x.Running).Select(x => x.Name).ToList();
+            if (names.Count == 0)
+            {
+                MessageBox.Show($"已勾选的 {checkedRows.Count} 个实例全部处于运行中。", "批量启动",
+                                MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            prompt = $"确认错峰启动已勾选的 {names.Count} 个实例？"
+                   + (names.Count < checkedRows.Count ? $"\n（其中 {checkedRows.Count - names.Count} 个已在运行将跳过）" : "");
+        }
+        else
+        {
+            names = Store.ListInstances();
+            if (names.Count == 0) return;
+            prompt = $"当前未勾选任何实例，确认错峰启动全部 {names.Count} 个环境？";
+        }
+
+        var r = MessageBox.Show(prompt, "批量启动", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (r != MessageBoxResult.Yes) return;
 
         _ = Task.Run(async () =>
         {
-            await BatchEngine.BatchLaunchAsync(names, _cfg, 2, s => Dispatcher.Invoke(() => SetStatus(s)));
-            Dispatcher.Invoke(() => { RefreshList(); SetStatus("批量启动完成"); });
+            var res = await BatchEngine.BatchLaunchAsync(names, _cfg, 2, s => Dispatcher.Invoke(() => SetStatus(s)));
+            Dispatcher.Invoke(() =>
+            {
+                RefreshList();
+                SetStatus($"批量启动完成：成功 {res.Succeeded}/{res.Total}" + (res.Failed > 0 ? $"，失败 {res.Failed}" : ""));
+                if (res.Failed > 0)
+                    MessageBox.Show(string.Join("\n", res.Details.Take(20)), "批量启动结果", MessageBoxButton.OK, MessageBoxImage.Warning);
+            });
         });
     }
 
-    // 批量停止 (Batch Stop)
+    // 批量停止 (Batch Stop)：优先只停止勾选实例；无勾选时确认后停止全部
     void BtnBatchStop_Click(object sender, RoutedEventArgs e)
     {
-        var names = Store.ListInstances();
-        BatchEngine.BatchStop(names);
+        var checkedNames = _rows.Where(x => x.IsSelected).Select(x => x.Name).ToList();
+        List<string> names;
+        if (checkedNames.Count > 0)
+        {
+            if (MessageBox.Show($"确认停止已勾选的 {checkedNames.Count} 个实例？", "批量停止",
+                                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+            names = checkedNames;
+        }
+        else
+        {
+            names = Store.ListInstances();
+            if (names.Count == 0) return;
+            if (MessageBox.Show($"当前未勾选实例，确认停止全部 {names.Count} 个环境进程？", "批量停止",
+                                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+        }
+
+        Mouse.OverrideCursor = Cursors.Wait;
+        try
+        {
+            var res = BatchEngine.BatchStop(names);
+            RefreshList();
+            SetStatus($"已停止 {res.Total} 个实例（含节点代理与转发器）");
+        }
+        finally { Mouse.OverrideCursor = null; }
+    }
+
+    void BatchEdit_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = RequireCheckedInstances("批量修改配置");
+        if (targets.Count == 0) return;
+
+        var nodes = Store.LoadNodes();
+        var opts = BatchEditDialog.Show(this, targets, nodes);
+        if (opts is null || !opts.HasAnyChange) return;
+
+        var runningDirs = ProcessQuery.ChromeDataDirs();
+        int runningCnt = targets.Count(n => runningDirs.ContainsKey(Paths.DataDir(n).TrimEnd('\\')));
+        if (runningCnt > 0)
+        {
+            var ans = MessageBox.Show(
+                $"选中的实例中有 {runningCnt} 个正在运行，修改后的配置将在重启对应实例后生效。\n\n是否继续写入配置？",
+                "批量修改配置", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (ans != MessageBoxResult.Yes) return;
+        }
+
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var nd in nodes)
+        {
+            if (!string.IsNullOrWhiteSpace(nd.label) && !string.IsNullOrWhiteSpace(nd.link))
+                map[nd.label] = nd.link;
+            if (!string.IsNullOrWhiteSpace(nd.name) && !string.IsNullOrWhiteSpace(nd.link) && !map.ContainsKey(nd.name))
+                map[nd.name] = nd.link;
+        }
+
+        int changed = BatchEngine.BatchUpdate(targets, p => opts.ApplyTo(p, map));
+        int randCnt = 0, skippedMaster = 0;
+        if (opts.RandomizeFingerprint)
+            (randCnt, skippedMaster) = BatchEngine.RandomizeFingerprints(targets);
+
         RefreshList();
-        SetStatus("已批量停止全部环境进程");
+        UpdateInspector();
+        var msg = $"已批量更新 {changed} 个实例的配置"
+                + (opts.RandomizeFingerprint ? $"，重随指纹 {randCnt} 个" + (skippedMaster > 0 ? $"（跳过 {skippedMaster} 个主控）" : "") : "");
+        SetStatus(msg);
+        MessageBox.Show(msg, "批量修改完成", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    async void BatchAutoAlign_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = RequireCheckedInstances("批量真实 IP 地域对齐");
+        if (targets.Count == 0) return;
+
+        if (MessageBox.Show(
+                $"将通过各实例配置的节点/代理实测真实出口 IP，自动对齐国家、时区、语言与经纬度坐标（共 {targets.Count} 个实例）。\n\n未配置代理的实例将自动跳过。是否开始？",
+                "批量地域对齐", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        Mouse.OverrideCursor = Cursors.Wait;
+        SetStatus($"正在批量探测 {targets.Count} 个实例的真实出口 IP …");
+        int okCnt = 0, skipCnt = 0, failCnt = 0, done = 0;
+        var lines = new System.Collections.Concurrent.ConcurrentBag<string>();
+
+        try
+        {
+            using var sem = new System.Threading.SemaphoreSlim(3);
+            var tasks = targets.Select(async name =>
+            {
+                await sem.WaitAsync();
+                try
+                {
+                    var p = Store.LoadProfile(name);
+                    if (string.IsNullOrWhiteSpace(p.proxy) && string.IsNullOrWhiteSpace(p.node))
+                    {
+                        Interlocked.Increment(ref skipCnt);
+                        lines.Add($"- {name}: 未配置节点/代理，已跳过");
+                        return;
+                    }
+                    var res = await Task.Run(() => ProxyPrecheck.ProbeProfileExit(name, p));
+                    if (res.Ok)
+                    {
+                        Dispatcher.Invoke(() =>
+                        {
+                            ProxyPrecheck.ApplyResultToProfile(p, res);
+                            Store.SaveProfile(name, p);
+                            ProxyPrecheck.SyncExitVerdict(name, p);
+                        });
+                        Interlocked.Increment(ref okCnt);
+                        lines.Add($"✓ {name}: {res.Ip} ({res.Country} · {p.timezone})");
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref failCnt);
+                        lines.Add($"✗ {name}: 探测失败 - {res.Error}");
+                    }
+                }
+                finally
+                {
+                    int cur = Interlocked.Increment(ref done);
+                    Dispatcher.Invoke(() => SetStatus($"批量地域对齐中：{cur}/{targets.Count}（成功 {okCnt}）…"));
+                    sem.Release();
+                }
+            }).ToList();
+
+            await Task.WhenAll(tasks);
+        }
+        finally { Mouse.OverrideCursor = null; }
+
+        RefreshList();
+        UpdateInspector();
+        SetStatus($"批量地域对齐完成：成功 {okCnt}，跳过 {skipCnt}，失败 {failCnt}");
+        MessageBox.Show(
+            $"批量地域对齐结果：成功 {okCnt} 个 · 跳过 {skipCnt} 个 · 失败 {failCnt} 个\n\n" +
+            string.Join("\n", lines.Take(18)) + (lines.Count > 18 ? $"\n… 等共 {lines.Count} 条" : ""),
+            "批量地域对齐完成", MessageBoxButton.OK,
+            failCnt > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+    }
+
+    void BatchRandomizeFp_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = RequireCheckedInstances("批量重随指纹");
+        if (targets.Count == 0) return;
+
+        if (MessageBox.Show(
+                $"确认重新生成已选 {targets.Count} 个实例的随机 Seed 及平台相容硬件参数（CPU/内存/分辨率/GPU）？\n（master 主控实例会自动跳过）",
+                "批量重随指纹", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        var (updated, skipped) = BatchEngine.RandomizeFingerprints(targets);
+        RefreshList();
+        UpdateInspector();
+        var msg = $"已为 {updated} 个实例生成全新独立指纹" + (skipped > 0 ? $"（跳过 {skipped} 个主控）" : "");
+        SetStatus(msg);
+        MessageBox.Show(msg, "批量重随指纹", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    void BatchCleanCache_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = RequireCheckedInstances("批量清理缓存");
+        if (targets.Count == 0) return;
+
+        var ans = MessageBox.Show(
+            $"准备清理已勾选 {targets.Count} 个实例的缓存（保留 Cookie、书签、密码、扩展）：\n\n" +
+            "是 = 仅清理渲染与媒体缓存\n" +
+            "否 = 深度清理（缓存 + IndexedDB + ServiceWorker）\n" +
+            "取消 = 不清理",
+            "批量清理缓存", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (ans == MessageBoxResult.Cancel) return;
+        bool deep = ans == MessageBoxResult.No;
+
+        long totalBytes = 0;
+        int totalFiles = 0;
+        foreach (var n in targets)
+        {
+            var rep = StorageCleaner.Clean(n, cleanCache: true, cleanIndexedDb: deep, cleanServiceWorker: deep);
+            totalBytes += rep.BytesFreed;
+            totalFiles += rep.FilesDeleted;
+        }
+        double mb = totalBytes / 1024.0 / 1024.0;
+        SetStatus($"批量清理 {targets.Count} 个实例完成：释放 {mb:0.2} MB");
+        MessageBox.Show($"✓ 已清理 {targets.Count} 个实例！\n\n共释放空间：{mb:0.2} MB\n共删除文件：{totalFiles} 个",
+                        "批量清理缓存", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    async void BatchBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = RequireCheckedInstances("批量备份");
+        if (targets.Count == 0) return;
+        if (!File.Exists(Paths.BackupPy))
+        {
+            MessageBox.Show($"找不到备份脚本：{Paths.BackupPy}", "批量备份", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        Mouse.OverrideCursor = Cursors.Wait;
+        int okCnt = 0, failCnt = 0;
+        var errs = new List<string>();
+        try
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var n = targets[i];
+                SetStatus($"正在备份 ({i + 1}/{targets.Count})：{n} …");
+                var (rc, so, se) = await Task.Run(() => Py.Run(Paths.BackupPy, "save", "--from", n, "--tag", "batch"));
+                if (rc == 0) okCnt++;
+                else { failCnt++; errs.Add($"{n}: {(se + so).Trim()}"); }
+            }
+        }
+        finally { Mouse.OverrideCursor = null; }
+
+        SetStatus($"批量备份完成：成功 {okCnt}/{targets.Count}");
+        MessageBox.Show(
+            failCnt == 0
+                ? $"✓ 已成功备份 {okCnt} 个实例至 _backup 目录。"
+                : $"备份完成：成功 {okCnt}，失败 {failCnt}\n\n" + string.Join("\n", errs.Take(10)),
+            "批量备份", MessageBoxButton.OK, failCnt == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    void BatchDelete_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = RequireCheckedInstances("批量删除实例");
+        if (targets.Count == 0) return;
+
+        var nonMasters = new List<string>();
+        var skippedMasters = new List<string>();
+        long totalBytes = 0;
+        foreach (var n in targets)
+        {
+            var p = Store.LoadProfile(n);
+            if (string.Equals(p.role, "master", StringComparison.OrdinalIgnoreCase))
+            {
+                skippedMasters.Add(n);
+                continue;
+            }
+            nonMasters.Add(n);
+            totalBytes += DirSize(Paths.InstanceDir(n));
+        }
+
+        if (nonMasters.Count == 0)
+        {
+            MessageBox.Show("勾选的均为主控（master）实例，为防误删已禁止批量删除主控。", "批量删除",
+                            MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var win = new Window
+        {
+            Title = $"确认批量删除 ({nonMasters.Count} 个实例)",
+            Width = 520,
+            SizeToContent = SizeToContent.Height,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = (Brush)Application.Current.Resources["B_Bg"],
+            FontFamily = (FontFamily)Application.Current.Resources["F_Ui"],
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+            WindowStyle = WindowStyle.ToolWindow,
+            ResizeMode = ResizeMode.NoResize
+        };
+        var sp = new StackPanel { Margin = new Thickness(18) };
+        sp.Children.Add(new TextBlock
+        {
+            Text = $"⚠ 即将永久删除以下 {nonMasters.Count} 个实例（约 {DeleteDialog.Human(totalBytes)}）：",
+            FontWeight = FontWeights.Bold,
+            Foreground = (Brush)Application.Current.Resources["B_Red"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8)
+        });
+        sp.Children.Add(new TextBlock
+        {
+            Text = string.Join("\n", nonMasters.Take(10).Select(x => "• " + x))
+                 + (nonMasters.Count > 10 ? $"\n… 等共 {nonMasters.Count} 个实例" : "")
+                 + (skippedMasters.Count > 0 ? $"\n\n（已自动排除主控：{string.Join("、", skippedMasters)}）" : ""),
+            Foreground = (Brush)Application.Current.Resources["B_TextDim"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+        var chkDelBackups = new CheckBox
+        {
+            Content = "同时删除这些实例在 _backup 下的历史备份",
+            Foreground = (Brush)Application.Current.Resources["B_Text"],
+            Margin = new Thickness(0, 0, 0, 14)
+        };
+        sp.Children.Add(chkDelBackups);
+
+        bool confirmed = false;
+        var foot = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var bCancel = new Button { Content = "取消", Style = (Style)Application.Current.Resources["BtnGhost"], Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
+        bCancel.Click += (_, _) => win.Close();
+        var bOk = new Button { Content = $"彻底删除 ({nonMasters.Count})", Style = (Style)Application.Current.Resources["BtnDanger"], Padding = new Thickness(14, 6, 14, 6) };
+        bOk.Click += (_, _) => { confirmed = true; win.Close(); };
+        foot.Children.Add(bCancel);
+        foot.Children.Add(bOk);
+        sp.Children.Add(foot);
+        win.Content = sp;
+        win.ShowDialog();
+        if (!confirmed) return;
+
+        bool delBackups = chkDelBackups.IsChecked == true;
+        Mouse.OverrideCursor = Cursors.Wait;
+        var errors = new List<string>();
+        int okCnt = 0;
+        try
+        {
+            var hasNodeProxy = File.Exists(Paths.NodeProxy);
+            foreach (var name in nonMasters)
+            {
+                SetStatus($"正在删除 {name} …");
+                ProcessQuery.KillChromeByDataDir(Paths.DataDir(name).TrimEnd('\\'));
+                if (hasNodeProxy)
+                {
+                    try { Py.Run(Paths.NodeProxy, "stop", "--workdir", Paths.InstanceDir(name)); }
+                    catch { }
+                }
+                try { ProxyRelay.StopFor(Store.LoadProfile(name).proxy ?? ""); }
+                catch { }
+
+                if (DeleteDir(Paths.InstanceDir(name))) okCnt++;
+                else errors.Add($"实例目录删除失败: {Paths.InstanceDir(name)}");
+
+                if (delBackups && Directory.Exists(Paths.BackupDir))
+                {
+                    foreach (var batch in Directory.GetDirectories(Paths.BackupDir))
+                    {
+                        var d = Path.Combine(batch, name);
+                        if (Directory.Exists(d) && !DeleteDir(d))
+                            errors.Add($"备份删除失败: {d}");
+                        try
+                        {
+                            if (Directory.Exists(batch) && !Directory.EnumerateFileSystemEntries(batch).Any())
+                                Directory.Delete(batch);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            var delSet = new HashSet<string>(nonMasters, StringComparer.OrdinalIgnoreCase);
+            _cfg.order = _cfg.order.Where(x => !delSet.Contains(x)).ToList();
+            Store.SaveConfig(_cfg);
+        }
+        finally { Mouse.OverrideCursor = null; }
+
+        RefreshList();
+        SetStatus($"批量删除完成：成功 {okCnt}/{nonMasters.Count}");
+        MessageBox.Show(
+            errors.Count == 0
+                ? $"已彻底删除 {okCnt} 个实例（约释放 {DeleteDialog.Human(totalBytes)}）。"
+                : $"成功删除 {okCnt} 个实例，但以下项目未能删除：\n\n" + string.Join("\n", errors),
+            "批量删除结果", MessageBoxButton.OK, errors.Count == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 
     // 多屏窗口网格平铺 (Window Tiler)
@@ -3430,10 +3893,13 @@ public partial class MainWindow : Window
         if (sender is CheckBox chk)
         {
             bool isChecked = chk.IsChecked == true;
+            _suppressSelSync = true;
             foreach (var row in _rows)
             {
                 row.IsSelected = isChecked;
             }
+            _suppressSelSync = false;
+            UpdateSelectionBar();
         }
     }
 

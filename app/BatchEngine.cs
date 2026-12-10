@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -53,13 +54,21 @@ public static class BatchEngine
         return res;
     }
 
-    /// <summary>批量停止实例进程。</summary>
+    /// <summary>批量停止实例进程（含关联的本地节点代理与转发器）。</summary>
     public static BatchResult BatchStop(IEnumerable<string> names)
     {
         var res = new BatchResult { Total = names.Count() };
+        var hasNodeProxy = File.Exists(Paths.NodeProxy);
         foreach (var n in names)
         {
             var killed = ProcessQuery.KillChromeByDataDir(Paths.DataDir(n).TrimEnd('\\'));
+            if (hasNodeProxy)
+            {
+                try { Py.Run(Paths.NodeProxy, "stop", "--workdir", Paths.InstanceDir(n)); }
+                catch { }
+            }
+            try { ProxyRelay.StopFor(Store.LoadProfile(n).proxy ?? ""); }
+            catch { }
             res.Succeeded++;
             res.Details.Add($"{n}: 终止 {killed} 个关联进程");
         }
@@ -78,5 +87,50 @@ public static class BatchEngine
             count++;
         }
         return count;
+    }
+
+    /// <summary>为多选普通实例重新随机生成独立 Seed 与平台相容硬件参数（自动跳过 master 主控）。</summary>
+    public static (int updated, int skippedMaster) RandomizeFingerprints(IEnumerable<string> names)
+    {
+        int updated = 0, skipped = 0;
+        foreach (var n in names)
+        {
+            var p = Store.LoadProfile(n);
+            if (string.Equals(p.role, "master", StringComparison.OrdinalIgnoreCase))
+            {
+                skipped++;
+                continue;
+            }
+            var seed = Random.Shared.Next(100000, 9999999).ToString();
+            var plat = (p.platform ?? "windows").Trim().ToLowerInvariant();
+            if (plat != "macos" && plat != "linux") plat = "windows";
+            p.seed = seed;
+            p.fp_cores = new[] { "4", "8", "12", "16" }[Random.Shared.Next(4)];
+            p.fp_memory = new[] { "4", "8" }[Random.Shared.Next(2)];
+            if (plat == "macos")
+            {
+                p.fp_screen = new[] { "1440x900", "1728x1117", "2560x1600" }[Random.Shared.Next(3)];
+                p.fp_dpr = "2";
+                p.fp_webgl = new[] { "apple", "intel" }[Random.Shared.Next(2)];
+            }
+            else if (plat == "linux")
+            {
+                p.fp_screen = new[] { "1920x1080", "2560x1440" }[Random.Shared.Next(2)];
+                p.fp_dpr = "1";
+                p.fp_webgl = new[] { "mesa", "amd", "nvidia" }[Random.Shared.Next(3)];
+            }
+            else
+            {
+                p.fp_screen = new[] { "1920x1080", "2560x1440", "1600x900" }[Random.Shared.Next(3)];
+                p.fp_dpr = new[] { "1", "1.25", "1.5" }[Random.Shared.Next(3)];
+                p.fp_webgl = new[] { "nvidia", "amd", "intel" }[Random.Shared.Next(3)];
+            }
+            p.fp_canvas = "on";
+            p.fp_audio = "on";
+            p.fp_fonts = "on";
+            Store.SaveProfile(n, p);
+            updated++;
+        }
+        return (updated, skipped);
     }
 }

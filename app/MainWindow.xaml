@@ -272,11 +272,12 @@
                     </Border>
                 </UniformGrid>
 
-                <!-- 操作工具栏 + 搜索 + 筛选胶囊 -->
+                <!-- 操作工具栏 + 搜索 + 筛选胶囊 + 多选批量栏 -->
                 <Border Grid.Row="1" Margin="20,12,20,10" Background="{DynamicResource B_Card}"
                         BorderBrush="{DynamicResource B_Line}" BorderThickness="1" CornerRadius="10" Padding="12,10">
                     <Grid>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
@@ -300,6 +301,31 @@
                                         ToolTip="按真机画像一键生成相容设备指纹" Click="BtnSmartGen_Click"/>
                                 <Button x:Name="BtnBatchStart" Content="批量启动" Style="{StaticResource Btn}" Margin="0,0,6,0" Click="BtnBatchStart_Click"/>
                                 <Button x:Name="BtnBatchStop" Content="批量停止" Style="{StaticResource BtnDanger}" Margin="0,0,6,0" Click="BtnBatchStop_Click"/>
+                                <Button x:Name="BtnBatchMenu" Content="批量操作 ▾" Style="{StaticResource BtnSubtle}" Margin="0,0,6,0"
+                                        ToolTip="对当前勾选的多选实例执行批量修改、节点分配、对齐、重随指纹、清理、打包或删除"
+                                        Click="BtnBatchMenu_Click">
+                                    <Button.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="启动已选实例" Click="BtnBatchStart_Click"/>
+                                            <MenuItem Header="停止已选实例" Click="BtnBatchStop_Click"/>
+                                            <Separator/>
+                                            <MenuItem Header="批量修改配置（标签/平台/地区/代理/参数）…" Click="BatchEdit_Click"/>
+                                            <MenuItem Header="批量分配节点 / 故障转移节点池…" Click="MenuAssignNodePool_Click"/>
+                                            <MenuItem Header="批量按真实出口 IP 自动对齐地域" Click="BatchAutoAlign_Click"/>
+                                            <MenuItem Header="批量重随指纹 Seed 与硬件参数" Click="BatchRandomizeFp_Click"/>
+                                            <Separator/>
+                                            <MenuItem Header="批量清理缓存（保留登录）" Click="BatchCleanCache_Click"/>
+                                            <MenuItem Header="批量备份实例数据" Click="BatchBackup_Click"/>
+                                            <MenuItem Header="批量便携打包导出…" Click="BtnPackPortable_Click"/>
+                                            <Separator/>
+                                            <MenuItem Header="全选当前列表" Click="BtnBatchSelectAll_Click"/>
+                                            <MenuItem Header="反选当前列表" Click="BtnBatchInvert_Click"/>
+                                            <MenuItem Header="取消所有勾选" Click="BtnBatchClearSel_Click"/>
+                                            <Separator/>
+                                            <MenuItem Header="批量删除已选实例…" Click="BatchDelete_Click"/>
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                </Button>
                                 <Button x:Name="BtnTile" Content="窗口平铺" Style="{StaticResource Btn}" Margin="0,0,6,0"
                                         ToolTip="网格平铺所有运行中窗口" Click="BtnTile_Click"/>
                                 <Button x:Name="BtnPackPortable" Content="便携打包" Style="{StaticResource Btn}"
@@ -337,6 +363,35 @@
                             <Button x:Name="BtnFilterUS" Content="美区" Style="{StaticResource ChipBtn}" Margin="0,0,4,0" Click="FilterChip_Click"/>
                             <Button x:Name="BtnFilterJP" Content="日区" Style="{StaticResource ChipBtn}" Click="FilterChip_Click"/>
                         </StackPanel>
+
+                        <!-- 第三行：多选上下文批量操作栏（勾选 >= 1 个实例时自动显现） -->
+                        <Border x:Name="BatchActionBar" Grid.Row="2" Visibility="Collapsed"
+                                Background="{DynamicResource B_AccentSoft}" BorderBrush="{DynamicResource B_Accent}"
+                                BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,9,0,0">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                                    <TextBlock x:Name="BatchSelText" Text="已勾选 0 个实例" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource B_Accent}" VerticalAlignment="Center" Margin="2,0,8,0"/>
+                                    <Button Content="反选" Style="{StaticResource BtnGhost}" Padding="8,3" FontSize="11.5"
+                                            Margin="0,0,4,0" Click="BtnBatchInvert_Click"/>
+                                    <Button Content="取消勾选" Style="{StaticResource BtnGhost}" Padding="8,3" FontSize="11.5"
+                                            Click="BtnBatchClearSel_Click"/>
+                                </StackPanel>
+
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="启动已选" Style="{StaticResource BtnPrimary}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BtnBatchStart_Click"/>
+                                    <Button Content="停止已选" Style="{StaticResource BtnDanger}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BtnBatchStop_Click"/>
+                                    <Button Content="批量改配置" Style="{StaticResource BtnSubtle}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BatchEdit_Click"/>
+                                    <Button Content="分配节点池" Style="{StaticResource BtnSubtle}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="MenuAssignNodePool_Click"/>
+                                    <Button Content="真实IP对齐" Style="{StaticResource BtnSubtle}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BatchAutoAlign_Click"/>
+                                    <Button Content="重随指纹" Style="{StaticResource BtnSubtle}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BatchRandomizeFp_Click"/>
+                                    <Button Content="清理缓存" Style="{StaticResource BtnSubtle}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BatchCleanCache_Click"/>
+                                    <Button Content="批量备份" Style="{StaticResource BtnSubtle}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BatchBackup_Click"/>
+                                    <Button Content="便携打包" Style="{StaticResource BtnSubtle}" Padding="10,4" FontSize="11.5" Margin="0,2,6,2" Click="BtnPackPortable_Click"/>
+                                    <Button Content="批量删除" Style="{StaticResource BtnDanger}" Padding="10,4" FontSize="11.5" Margin="0,2,0,2" Click="BatchDelete_Click"/>
+                                </WrapPanel>
+                            </DockPanel>
+                        </Border>
                     </Grid>
                 </Border>
 
@@ -368,6 +423,7 @@
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <CheckBox IsChecked="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}"
+                                                          Click="ChkRow_Click"
                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>

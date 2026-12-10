@@ -2115,7 +2115,7 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     ip_source = "代理实测真实出口" if proxy_connected else "节点服务器接入 IP（代理未连通）"
     urls = {
         "ipquery": "https://api.ipquery.io/" + urllib.parse.quote(exit_ip),
-        "proxycheck": "https://proxycheck.io/v2/%s?vpn=1&asn=1&risk=1" % urllib.parse.quote(exit_ip),
+        "proxycheck": "https://proxycheck.io/v2/%s?vpn=3&asn=1&risk=2&seen=1&days=7" % urllib.parse.quote(exit_ip),
         "ip_api": "http://ip-api.com/json/%s?fields=status,country,countryCode,regionName,city,zip,isp,org,as,asname,reverse,mobile,proxy,hosting,query&lang=zh-CN" % urllib.parse.quote(exit_ip),
         "ip_guide": "https://ip.guide/" + urllib.parse.quote(exit_ip),
         "ipwho": "https://ipwho.is/" + urllib.parse.quote(exit_ip),
@@ -2150,6 +2150,8 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     pc_root = raw.get("proxycheck") if isinstance(raw.get("proxycheck"), dict) else {}
     pc = pc_root.get(exit_ip) if isinstance(pc_root.get(exit_ip), dict) else {}
     pc_cur = pc.get("currency") if isinstance(pc.get("currency"), dict) else {}
+    pc_dev = pc.get("devices") if isinstance(pc.get("devices"), dict) else {}
+    pc_atk = pc.get("attack history") if isinstance(pc.get("attack history"), dict) else {}
 
     ia = raw.get("ip_api") if isinstance(raw.get("ip_api"), dict) and raw["ip_api"].get("status") == "success" else {}
     ig = raw.get("ip_guide") if isinstance(raw.get("ip_guide"), dict) else {}
@@ -2199,15 +2201,18 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     org = (ia.get("org") or pc.get("organisation") or iq_isp.get("org") or ig_as.get("organization") or ping0_org or "").strip()
     cidr = (pc.get("range") or ig_net.get("cidr") or "").strip()
     domain = (iw_conn.get("domain") or "").strip()
-    reverse_dns = (ia.get("reverse") or "").strip()
+    reverse_dns = (ia.get("reverse") or pc.get("hostname") or "").strip()
 
     iq_score = int(iq_risk["risk_score"]) if isinstance(iq_risk.get("risk_score"), (int, float)) else -1
     pc_score = int(pc["risk"]) if isinstance(pc.get("risk"), (int, float)) else -1
     pc_type = (pc.get("type") or "").strip()
+    shared_dev_ip = int(pc_dev["address"]) if isinstance(pc_dev.get("address"), (int, float)) else -1
+    shared_dev_sub = int(pc_dev["subnet"]) if isinstance(pc_dev.get("subnet"), (int, float)) else -1
+    attack_count = int(pc_atk["Total"]) if isinstance(pc_atk.get("Total"), (int, float)) else 0
 
     is_datacenter = bool(iq_risk.get("is_datacenter")) or bool(ia.get("hosting")) or pc_type.lower() in ("hosting", "datacenter", "vpn")
     is_proxy = bool(iq_risk.get("is_proxy")) or bool(ia.get("proxy")) or str(pc.get("proxy") or "").lower() == "yes"
-    is_vpn = bool(iq_risk.get("is_vpn")) or pc_type.lower() == "vpn"
+    is_vpn = bool(iq_risk.get("is_vpn")) or str(pc.get("vpn") or "").lower() == "yes" or pc_type.lower() == "vpn"
     is_tor = bool(iq_risk.get("is_tor"))
     is_mobile = bool(iq_risk.get("is_mobile")) or bool(ia.get("mobile"))
 
@@ -2262,6 +2267,13 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     if native_status == "广播 IP":
         penalty += 8
         reasons.append("跨国广播 IP (%s→%s)" % (asn_country, country_code))
+    if shared_dev_ip > 0:
+        if shared_dev_ip >= 5:
+            penalty += 10
+        reasons.append("同IP监测到 %d 台共享设备" % shared_dev_ip)
+    if attack_count > 0:
+        penalty += 15
+        reasons.append("存在 %d 条历史攻击/滥用记录" % attack_count)
     purity_score = max(0, min(100, 100 - penalty))
     if purity_score >= 85:
         purity_grade = "极度纯净"
@@ -2315,6 +2327,9 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
         "ipqueryRisk": iq_score,
         "proxycheckRisk": pc_score,
         "proxycheckType": pc_type,
+        "sharedDevicesIp": shared_dev_ip,
+        "sharedDevicesSubnet": shared_dev_sub,
+        "attackCount": attack_count,
         "isDatacenter": is_datacenter,
         "isProxy": is_proxy,
         "isVpn": is_vpn,

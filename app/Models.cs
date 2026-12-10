@@ -199,6 +199,9 @@ public sealed class IpPurityReport
     public int ipqueryRisk { get; set; } = -1;
     public int proxycheckRisk { get; set; } = -1;
     public string proxycheckType { get; set; } = "";
+    public int sharedDevicesIp { get; set; } = -1;
+    public int sharedDevicesSubnet { get; set; } = -1;
+    public int attackCount { get; set; }
     public bool isDatacenter { get; set; }
     public bool isProxy { get; set; }
     public bool isVpn { get; set; }

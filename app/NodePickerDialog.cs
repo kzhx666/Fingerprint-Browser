@@ -194,9 +194,16 @@ public static class NodePickerDialog
             Foreground = ResBrush("B_Accent"),
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0)
+            Margin = new Thickness(10, 0, 8, 0)
         };
-        void UpdateCount() => countLabel.Text = $"已选 {selectedSet.Count} 个节点";
+        Button? btnBatchCheck = null;
+        CancellationTokenSource? batchCts = null;
+        void UpdateCount()
+        {
+            countLabel.Text = $"已选 {selectedSet.Count} 个节点";
+            if (btnBatchCheck != null && batchCts == null)
+                btnBatchCheck.Content = selectedSet.Count > 0 ? $"一键检测已选 ({selectedSet.Count})" : "一键检测已选";
+        }
 
         var leftTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         Button MiniTool(string text, RoutedEventHandler onClick)
@@ -250,7 +257,16 @@ public static class NodePickerDialog
             suppressToggle = false;
             UpdateCount();
         }));
+        btnBatchCheck = new Button
+        {
+            Content = selectedSet.Count > 0 ? $"一键检测已选 ({selectedSet.Count})" : "一键检测已选",
+            Style = Application.Current.Resources["BtnSubtle"] as Style,
+            Padding = new Thickness(12, 6, 12, 6),
+            Margin = new Thickness(6, 0, 0, 0),
+            ToolTip = "并发探测所有已勾选节点的真实出口 IP 与纯净度（复用缓存；若均已检测则全量重测）"
+        };
         leftTools.Children.Add(countLabel);
+        leftTools.Children.Add(btnBatchCheck);
         footBar.Children.Add(leftTools);
 
         var rightFoot = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -278,11 +294,16 @@ public static class NodePickerDialog
         CancellationTokenSource? inspectCts = null;
         string? lastPing0Url = null;
 
+        static string FormatRowBadge(IpPurityReport r)
+            => r.sharedDevicesIp > 0
+                ? $"{r.purityScore}分·{r.nativeStatus}·{r.sharedDevicesIp}台"
+                : $"{r.purityScore}分·{r.nativeStatus}";
+
         void UpdateRowBadge(NodeEntry node)
         {
             if (rowBadges.TryGetValue(node.link ?? "", out var tb) && node.ipInfo is { } r)
             {
-                tb.Text = $"{r.purityScore}分·{r.nativeStatus}";
+                tb.Text = FormatRowBadge(r);
                 tb.Foreground = r.purityScore >= 85 ? ResBrush("B_Green")
                               : r.purityScore >= 70 ? ResBrush("B_Accent")
                               : r.purityScore >= 50 ? ResBrush("B_Amber")
@@ -467,6 +488,15 @@ public static class NodePickerDialog
             AddBadge(r.isVpn ? "VPN: 是" : "VPN: 否", r.isVpn ? "B_Amber" : "B_TextDim", r.isVpn ? "B_AmberSoft" : "B_Card");
             AddBadge(r.isTor ? "Tor: 是" : "Tor: 否", r.isTor ? "B_Red" : "B_TextDim", r.isTor ? "B_RedSoft" : "B_Card");
             if (r.isMobile) AddBadge("移动蜂窝网络", "B_Green", "B_GreenSoft");
+            if (r.sharedDevicesIp >= 0 || r.sharedDevicesSubnet >= 0)
+            {
+                var devTxt = $"共享设备: 同IP {(r.sharedDevicesIp >= 0 ? r.sharedDevicesIp.ToString() : "-")} / 同段 {(r.sharedDevicesSubnet >= 0 ? r.sharedDevicesSubnet.ToString() : "-")}";
+                var dFg = r.sharedDevicesIp >= 5 ? "B_Red" : r.sharedDevicesIp > 0 ? "B_Amber" : "B_Green";
+                var dBg = r.sharedDevicesIp >= 5 ? "B_RedSoft" : r.sharedDevicesIp > 0 ? "B_AmberSoft" : "B_GreenSoft";
+                AddBadge(devTxt, dFg, dBg, "来自 proxycheck.io 监测的同 IP 与同网段近期共享活跃设备数");
+            }
+            if (r.attackCount > 0)
+                AddBadge($"历史攻击: {r.attackCount} 次", "B_Red", "B_RedSoft");
 
             detailPanel.Children.Add(badges);
 
@@ -604,6 +634,10 @@ public static class NodePickerDialog
             AddKvRow(kvPing, "ping0.cc", r.ping0GeoOk
                 ? $"{r.ping0Location} | {r.ping0Asn} | {r.ping0Org}"
                 : "直测未命中 / 需浏览器打开 ping0.cc ↗ 查看完整图谱");
+            var devPart = (r.sharedDevicesIp >= 0 || r.sharedDevicesSubnet >= 0)
+                ? $"同IP设备 {(r.sharedDevicesIp >= 0 ? r.sharedDevicesIp.ToString() : "-")} 台 / 同段 {(r.sharedDevicesSubnet >= 0 ? r.sharedDevicesSubnet.ToString() : "-")} 台"
+                : "proxycheck 暂无共享记录";
+            AddKvRow(kvPing, "共享人数", $"{devPart}（ping0.cc 共享人数受人机验证保护，请点右上角「ping0.cc ↗」直查）");
             AddKvRow(kvPing, "节点接入", $"{r.nodeType}://{r.server}:{r.serverPort}", mono: true);
             exitStack.Children.Add(kvPing);
             detailPanel.Children.Add(MakeCard("出口 IP 与 ping0.cc 实测", exitStack));
@@ -724,7 +758,7 @@ public static class NodePickerDialog
 
                 var chk = new CheckBox
                 {
-                    IsChecked = selectedSet.Contains(n.label),
+                    IsChecked = selectedSet.Contains(n.label ?? ""),
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 8, 0)
                 };
@@ -742,7 +776,7 @@ public static class NodePickerDialog
                     rowBadges[n.link] = badgeTb;
                 if (n.ipInfo != null)
                 {
-                    badgeTb.Text = $"{n.ipInfo.purityScore}分·{n.ipInfo.nativeStatus}";
+                    badgeTb.Text = FormatRowBadge(n.ipInfo);
                     badgeTb.Foreground = n.ipInfo.purityScore >= 85 ? ResBrush("B_Green")
                                       : n.ipInfo.purityScore >= 70 ? ResBrush("B_Accent")
                                       : n.ipInfo.purityScore >= 50 ? ResBrush("B_Amber")
@@ -839,9 +873,118 @@ public static class NodePickerDialog
         onlyAliveChk.Checked += (_, _) => RenderItems(searchBox.Text);
         onlyAliveChk.Unchecked += (_, _) => RenderItems(searchBox.Text);
 
+        btnBatchCheck.Click += async (_, _) =>
+        {
+            if (batchCts != null)
+            {
+                try { batchCts.Cancel(); } catch { }
+                btnBatchCheck.IsEnabled = false;
+                inspectStatus.Text = "正在停止批量检测 …";
+                return;
+            }
+
+            var picked = nodes.Where(n => !string.IsNullOrEmpty(n.label) && selectedSet.Contains(n.label)).ToList();
+            if (picked.Count == 0)
+            {
+                inspectStatus.Text = "请先勾选需要检测的节点（或点「全选当前」）";
+                return;
+            }
+
+            var uncached = picked.Where(n => n.ipInfo == null || string.IsNullOrWhiteSpace(n.ipInfo.ip)).ToList();
+            var targets = uncached.Count > 0 ? uncached : picked;
+            int cachedSkipped = picked.Count - targets.Count;
+
+            inspectCts?.Cancel();
+            inspectCts?.Dispose();
+            inspectCts = null;
+
+            var cts = new CancellationTokenSource();
+            batchCts = cts;
+            int done = 0, okCnt = 0, failCnt = 0;
+            int total = targets.Count;
+            btnBatchCheck.Content = $"停止检测 (0/{total})";
+            inspectStatus.Text = cachedSkipped > 0
+                ? $"批量检测 {total} 个节点（跳过已缓存 {cachedSkipped} 个）…"
+                : $"批量检测 {total} 个节点（并发 3 路）…";
+
+            try
+            {
+                using var sem = new SemaphoreSlim(3);
+                var tasks = targets.Select(async node =>
+                {
+                    await sem.WaitAsync(cts.Token);
+                    try
+                    {
+                        var (rc, so, _) = await Py.RunAsync(Paths.NodeProxy, cts.Token, "ipcheck", "--node", node.link, "--json");
+                        IpPurityReport? rep = null;
+                        if (rc == 0 && !string.IsNullOrWhiteSpace(so))
+                            rep = JsonSerializer.Deserialize<IpPurityReport>(so.Trim(), Json.Loose);
+
+                        await win.Dispatcher.InvokeAsync(() =>
+                        {
+                            done++;
+                            if (rep != null && !string.IsNullOrWhiteSpace(rep.ip))
+                            {
+                                okCnt++;
+                                node.ipInfo = rep;
+                                UpdateRowBadge(node);
+                                if (activeNode == node || activeNode == null)
+                                {
+                                    activeNode = node;
+                                    btnRecheck.IsEnabled = true;
+                                    RenderReport(node, rep);
+                                }
+                            }
+                            else
+                            {
+                                failCnt++;
+                            }
+                            btnBatchCheck.Content = $"停止检测 ({done}/{total})";
+                            inspectStatus.Text = $"批量检测中：{done}/{total}（成功 {okCnt} · 失败 {failCnt}）";
+                        });
+                        if (done % 4 == 0)
+                            _ = Task.Run(() => { try { Store.SaveNodes(nodes); } catch { } });
+                    }
+                    finally
+                    {
+                        sem.Release();
+                    }
+                }).ToList();
+
+                await Task.WhenAll(tasks);
+            }
+            catch (OperationCanceledException)
+            {
+                // 用户手动停止或关闭窗口
+            }
+            finally
+            {
+                _ = Task.Run(() => { try { Store.SaveNodes(nodes); } catch { } });
+                bool wasCancelled = cts.IsCancellationRequested;
+                cts.Dispose();
+                batchCts = null;
+                btnBatchCheck.IsEnabled = true;
+                UpdateCount();
+                if (wasCancelled)
+                {
+                    inspectStatus.Text = $"已停止批量检测：完成 {done}/{total}（已保存 {okCnt} 条结果）";
+                }
+                else
+                {
+                    var tested = picked.Where(x => x.ipInfo != null).Select(x => x.ipInfo!).ToList();
+                    int g85 = tested.Count(x => x.purityScore >= 85);
+                    int g70 = tested.Count(x => x.purityScore is >= 70 and < 85);
+                    int g50 = tested.Count(x => x.purityScore is >= 50 and < 70);
+                    int g0 = tested.Count(x => x.purityScore < 50);
+                    inspectStatus.Text = $"批量检测完成：{okCnt}/{total} 成功 · 极净{g85} 纯净{g70} 中性{g50} 高危{g0}";
+                }
+            }
+        };
+
         win.Closed += (_, _) =>
         {
             try { inspectCts?.Cancel(); inspectCts?.Dispose(); } catch { }
+            try { batchCts?.Cancel(); batchCts?.Dispose(); } catch { }
         };
 
         win.Content = root;

@@ -27,6 +27,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -1931,12 +1932,12 @@ def _is_valid_ip(val):
         return False
 
 
-def _curl_text(url, timeout=7, proxy_url=None, ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36"):
+def _curl_text(url, timeout=7, proxy_url=None, ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36", connect_timeout=4):
     curl_exe = shutil.which("curl.exe") or shutil.which("curl")
     if curl_exe:
         cmd = [
             curl_exe, "-fsSL", "--compressed",
-            "--connect-timeout", "5",
+            "--connect-timeout", str(int(connect_timeout)),
             "--max-time", str(int(timeout)),
             "-A", ua,
         ]
@@ -1951,210 +1952,158 @@ def _curl_text(url, timeout=7, proxy_url=None, ua="Mozilla/5.0 (Windows NT 10.0;
             return res.stdout.decode("utf-8", "replace")
         err = (res.stderr or b"").decode("utf-8", "replace").strip()
         raise RuntimeError(err or ("curl rc=%d" % res.returncode))
-    return _http_get(url, timeout, proxy_url=proxy_url, connect_timeout=5).decode("utf-8", "replace")
+    return _http_get(url, timeout, proxy_url=proxy_url, connect_timeout=connect_timeout).decode("utf-8", "replace")
 
 
-def _curl_json(url, timeout=7):
+def _curl_json(url, timeout=7, try_local_proxy=True):
     try:
-        txt = _curl_text(url, timeout=timeout, proxy_url=None, ua="KZManager/1.0")
+        txt = _curl_text(url, timeout=timeout, proxy_url=None, ua="KZManager/1.0", connect_timeout=4)
         return json.loads(txt)
     except Exception:
+        if not try_local_proxy:
+            return None
         # 若直连被限流/超时，再尝试可用本地代理
-        for _, purl in _discover_local_proxies()[:2]:
+        for _, purl in _discover_local_proxies()[:1]:
             try:
-                txt = _curl_text(url, timeout=timeout, proxy_url=purl, ua="KZManager/1.0")
+                txt = _curl_text(url, timeout=timeout, proxy_url=purl, ua="KZManager/1.0", connect_timeout=4)
                 return json.loads(txt)
             except Exception:
                 continue
     return None
 
 
-def inspect_node_ip_purity(node_spec="", ip_override=""):
-    """探测节点真实出口 IP 并聚合 ping0.cc/geo + 多源纯净度/风控报告。"""
-    server = ""
-    server_port = 0
-    node_type = ""
-    node_link = ""
-    proxy_connected = False
-    proxy_err = ""
-    latency_ms = 0
-    exit_ip = (ip_override or "").strip()
-    exit_ipv4 = ""
-    ping0_geo_ok = False
-    ping0_loc = ""
-    ping0_asn = ""
-    ping0_org = ""
-    ippure_ok = False
-    ippure_ip = ""
-    ippure_fraud = -1
-    ippure_res = False
-    ippure_broad = False
-
-    if node_spec:
-        resolved = resolve_node_spec(node_spec)
-        links = split_nodes(resolved)
-        if links:
-            node_link = links[0]
-        if node_link:
+def _alloc_free_ports(count):
+    """一次申请 count 个互不冲突的空闲本地端口（全程保持占用直到全部申请完毕）。"""
+    socks = []
+    ports = []
+    try:
+        for _ in range(count):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind(("127.0.0.1", 0))
+            ports.append(s.getsockname()[1])
+            socks.append(s)
+        return ports
+    finally:
+        for s in socks:
             try:
-                ob = dict(build_outbound(node_link))
-                node_type = ob.get("type") or ""
-                server = ob.get("server") or ""
-                server_port = int(ob.get("server_port") or 0)
-                if "type=xhttp" in node_link.lower():
-                    proxy_err = "xhttp 暂不支持内置测出"
-                else:
-                    kind, exe = ensure_core(quiet=True)
-                    if kind == "sing-box":
-                        wd = tempfile.mkdtemp(prefix="kz_ipchk_")
-                        try:
-                            ob["tag"] = "proxy"
-                            port = _free_port()
-                            cfg = {
-                                "log": {"level": "error"},
-                                "inbounds": [{"type": "socks", "tag": "socks-in",
-                                              "listen": "127.0.0.1", "listen_port": port}],
-                                "outbounds": [ob, {"type": "direct", "tag": "direct"}],
-                                "route": {"final": "proxy"},
-                            }
-                            cfg_p = os.path.join(wd, "check.json")
-                            with open(cfg_p, "w", encoding="utf-8") as f:
-                                json.dump(cfg, f)
-                            ok_chk, err_chk = _singbox_check_cfg(exe, cfg_p)
-                            if not ok_chk:
-                                proxy_err = "sing-box 配置校验失败: " + (err_chk or "")[:120]
-                            else:
-                                proc = subprocess.Popen(
-                                    [exe, "run", "-c", cfg_p],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    creationflags=NO_WINDOW,
-                                )
-                                try:
-                                    ready = False
-                                    for _ in range(25):
-                                        if proc.poll() is not None:
-                                            break
-                                        if _tcp_listening("127.0.0.1", port, timeout=0.2):
-                                            ready = True
-                                            break
-                                        time.sleep(0.12)
-                                    if ready:
-                                        px = "socks5://127.0.0.1:%d" % port
-                                        t0 = time.time()
-
-                                        def _q_ping0():
-                                            return _curl_text("https://ping0.cc/geo", timeout=7, proxy_url=px)
-
-                                        def _q_ipv4():
-                                            return _curl_text("https://api.ipify.org", timeout=7, proxy_url=px)
-
-                                        def _q_ippure():
-                                            return _curl_text("https://my.ippure.com/v1/info", timeout=7, proxy_url=px)
-
-                                        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-                                            f_p0 = ex.submit(_q_ping0)
-                                            f_v4 = ex.submit(_q_ipv4)
-                                            f_ip_pure = ex.submit(_q_ippure)
-                                            try:
-                                                p0_txt = (f_p0.result() or "").strip()
-                                                if p0_txt and "<html" not in p0_txt.lower():
-                                                    lines = [x.strip() for x in p0_txt.splitlines() if x.strip()]
-                                                    if lines and _is_valid_ip(lines[0]):
-                                                        ping0_geo_ok = True
-                                                        exit_ip = lines[0]
-                                                        ping0_loc = lines[1] if len(lines) > 1 else ""
-                                                        ping0_asn = lines[2] if len(lines) > 2 else ""
-                                                        ping0_org = lines[3] if len(lines) > 3 else ""
-                                                        proxy_connected = True
-                                                        latency_ms = int((time.time() - t0) * 1000)
-                                            except Exception as e:  # noqa: BLE001
-                                                proxy_err = str(e)
-                                            try:
-                                                v4 = (f_v4.result() or "").strip()
-                                                if _is_valid_ip(v4):
-                                                    exit_ipv4 = v4
-                                                    if not exit_ip:
-                                                        exit_ip = v4
-                                                    if not proxy_connected:
-                                                        proxy_connected = True
-                                                        latency_ms = int((time.time() - t0) * 1000)
-                                            except Exception as e2:  # noqa: BLE001
-                                                if not proxy_err:
-                                                    proxy_err = str(e2)
-                                            try:
-                                                ip_pure_raw = json.loads((f_ip_pure.result() or "").strip() or "{}")
-                                                if isinstance(ip_pure_raw, dict) and _is_valid_ip(ip_pure_raw.get("ip")):
-                                                    ippure_ok = True
-                                                    ippure_ip = (ip_pure_raw.get("ip") or "").strip()
-                                                    if isinstance(ip_pure_raw.get("fraudScore"), (int, float)):
-                                                        ippure_fraud = int(ip_pure_raw["fraudScore"])
-                                                    ippure_res = bool(ip_pure_raw.get("isResidential"))
-                                                    ippure_broad = bool(ip_pure_raw.get("isBroadcast"))
-                                                    if not exit_ip:
-                                                        exit_ip = ippure_ip
-                                                    if not proxy_connected:
-                                                        proxy_connected = True
-                                                        latency_ms = int((time.time() - t0) * 1000)
-                                            except Exception:
-                                                pass
-                                        if not exit_ip:
-                                            try:
-                                                txt = _curl_text("http://ip-api.com/json/?fields=query", timeout=7, proxy_url=px)
-                                                q = (json.loads(txt).get("query") or "").strip()
-                                                if _is_valid_ip(q):
-                                                    exit_ip = q
-                                                    proxy_connected = True
-                                                    latency_ms = int((time.time() - t0) * 1000)
-                                            except Exception:
-                                                pass
-                                    else:
-                                        proxy_err = "临时代理核心启动超时"
-                                finally:
-                                    try:
-                                        proc.terminate()
-                                        proc.wait(timeout=3)
-                                    except Exception:
-                                        try:
-                                            proc.kill()
-                                        except Exception:
-                                            pass
-                        finally:
-                            shutil.rmtree(wd, ignore_errors=True)
-                    else:
-                        proxy_err = "需要 sing-box 内核"
-            except Exception as e:  # noqa: BLE001
-                proxy_err = str(e)
-
-    if not exit_ip and server:
-        if _is_valid_ip(server):
-            exit_ip = server
-        else:
-            try:
-                exit_ip = socket.gethostbyname(server)
+                s.close()
             except Exception:
-                exit_ip = ""
+                pass
 
-    if not exit_ip:
-        raise RuntimeError("未能获取节点出口 IP 或接入 IP：" + (proxy_err or "未知错误"))
 
-    ip_source = "代理实测真实出口" if proxy_connected else "节点服务器接入 IP（代理未连通）"
+def _probe_socks_exit_info(px, timeout=6):
+    """并发通过指定 SOCKS5 通道探测出口 IP、ping0.cc/geo 与 IPPure 信息。"""
+    t0 = time.time()
+    info = {
+        "exit_ip": "",
+        "exit_ipv4": "",
+        "proxy_connected": False,
+        "proxy_err": "",
+        "latency_ms": 0,
+        "ping0_geo_ok": False,
+        "ping0_loc": "",
+        "ping0_asn": "",
+        "ping0_org": "",
+        "ippure_ok": False,
+        "ippure_fraud": -1,
+        "ippure_res": False,
+        "ippure_broad": False,
+    }
+
+    def _q_ping0():
+        return _curl_text("https://ping0.cc/geo", timeout=timeout, proxy_url=px, connect_timeout=4)
+
+    def _q_ipv4():
+        return _curl_text("https://api.ipify.org", timeout=timeout, proxy_url=px, connect_timeout=4)
+
+    def _q_ippure():
+        return _curl_text("https://my.ippure.com/v1/info", timeout=timeout, proxy_url=px, connect_timeout=4)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        f_p0 = ex.submit(_q_ping0)
+        f_v4 = ex.submit(_q_ipv4)
+        f_ip_pure = ex.submit(_q_ippure)
+        try:
+            p0_txt = (f_p0.result() or "").strip()
+            if p0_txt and "<html" not in p0_txt.lower():
+                lines = [x.strip() for x in p0_txt.splitlines() if x.strip()]
+                if lines and _is_valid_ip(lines[0]):
+                    info["ping0_geo_ok"] = True
+                    info["exit_ip"] = lines[0]
+                    info["ping0_loc"] = lines[1] if len(lines) > 1 else ""
+                    info["ping0_asn"] = lines[2] if len(lines) > 2 else ""
+                    info["ping0_org"] = lines[3] if len(lines) > 3 else ""
+                    info["proxy_connected"] = True
+                    info["latency_ms"] = int((time.time() - t0) * 1000)
+        except Exception as e:  # noqa: BLE001
+            info["proxy_err"] = str(e)
+        try:
+            v4 = (f_v4.result() or "").strip()
+            if _is_valid_ip(v4):
+                info["exit_ipv4"] = v4
+                if not info["exit_ip"]:
+                    info["exit_ip"] = v4
+                if not info["proxy_connected"]:
+                    info["proxy_connected"] = True
+                    info["latency_ms"] = int((time.time() - t0) * 1000)
+        except Exception as e2:  # noqa: BLE001
+            if not info["proxy_err"]:
+                info["proxy_err"] = str(e2)
+        try:
+            ip_pure_raw = json.loads((f_ip_pure.result() or "").strip() or "{}")
+            if isinstance(ip_pure_raw, dict) and _is_valid_ip(ip_pure_raw.get("ip")):
+                info["ippure_ok"] = True
+                if isinstance(ip_pure_raw.get("fraudScore"), (int, float)):
+                    info["ippure_fraud"] = int(ip_pure_raw["fraudScore"])
+                info["ippure_res"] = bool(ip_pure_raw.get("isResidential"))
+                info["ippure_broad"] = bool(ip_pure_raw.get("isBroadcast"))
+                if not info["exit_ip"]:
+                    info["exit_ip"] = (ip_pure_raw.get("ip") or "").strip()
+                if not info["proxy_connected"]:
+                    info["proxy_connected"] = True
+                    info["latency_ms"] = int((time.time() - t0) * 1000)
+        except Exception:
+            pass
+    return info
+
+
+def _query_ip_intel(exit_ip):
+    """并发查询 6 个免验证 IP 情报与纯净度接口。"""
+    q = urllib.parse.quote(exit_ip)
     urls = {
-        "ipquery": ("https://api.ipquery.io/" + urllib.parse.quote(exit_ip), 7),
-        "proxycheck": ("https://proxycheck.io/v2/%s?vpn=3&asn=1&risk=2&seen=1&days=7" % urllib.parse.quote(exit_ip), 7),
-        "ip_api": ("http://ip-api.com/json/%s?fields=status,country,countryCode,regionName,city,zip,isp,org,as,asname,reverse,mobile,proxy,hosting,query&lang=zh-CN" % urllib.parse.quote(exit_ip), 7),
-        "ip_guide": ("https://ip.guide/" + urllib.parse.quote(exit_ip), 7),
-        "ipwho": ("https://ipwho.is/" + urllib.parse.quote(exit_ip), 7),
-        "ipx": ("https://ipx.al/api/report/" + urllib.parse.quote(exit_ip), 10),
+        "ipquery": ("https://api.ipquery.io/" + q, 6),
+        "proxycheck": ("https://proxycheck.io/v2/%s?vpn=3&asn=1&risk=2&seen=1&days=7" % q, 6),
+        "ip_api": ("http://ip-api.com/json/%s?fields=status,country,countryCode,regionName,city,zip,isp,org,as,asname,reverse,mobile,proxy,hosting,query&lang=zh-CN" % q, 6),
+        "ip_guide": ("https://ip.guide/" + q, 6),
+        "ipwho": ("https://ipwho.is/" + q, 6),
+        "ipx": ("https://ipx.al/api/report/" + q, 9),
     }
     raw = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-        futs = {k: ex.submit(_curl_json, u, to_s) for k, (u, to_s) in urls.items()}
+        futs = {k: ex.submit(_curl_json, u, to_s, False) for k, (u, to_s) in urls.items()}
         for k, f in futs.items():
             try:
                 raw[k] = f.result()
             except Exception:
                 raw[k] = None
+    return raw
 
+
+def _build_ip_purity_report(exit_ip, probe, raw, node_type="", server="", server_port=0):
+    proxy_connected = probe["proxy_connected"]
+    proxy_err = probe["proxy_err"]
+    latency_ms = probe["latency_ms"]
+    exit_ipv4 = probe["exit_ipv4"]
+    ping0_geo_ok = probe["ping0_geo_ok"]
+    ping0_loc = probe["ping0_loc"]
+    ping0_asn = probe["ping0_asn"]
+    ping0_org = probe["ping0_org"]
+    ippure_ok = probe["ippure_ok"]
+    ippure_fraud = probe["ippure_fraud"]
+    ippure_res = probe["ippure_res"]
+    ippure_broad = probe["ippure_broad"]
+
+    ip_source = "代理实测真实出口" if proxy_connected else "节点服务器接入 IP（代理未连通）"
     sources_used = []
     if ping0_geo_ok:
         sources_used.append("ping0.cc/geo")
@@ -2302,7 +2251,6 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     else:
         usage_type = "未知"
 
-    # 综合纯净度评分：基础分 100 - 第三方风险分峰值 - 匿名/机房/伪家宽/黑名单扣分
     vendor_risk = max(
         iq_score if iq_score >= 0 else 0,
         pc_score if pc_score >= 0 else 0,
@@ -2451,6 +2399,280 @@ def inspect_node_ip_purity(node_spec="", ip_override=""):
     }
 
 
+def _resolve_server_ip(server):
+    if not server:
+        return ""
+    if _is_valid_ip(server):
+        return server
+    try:
+        return socket.gethostbyname(server)
+    except Exception:
+        return ""
+
+
+def inspect_node_ip_purity(node_spec="", ip_override=""):
+    """探测单节点真实出口 IP 并聚合 ping0/IPPure/ipx.al/多源纯净度报告。"""
+    server = ""
+    server_port = 0
+    node_type = ""
+    node_link = ""
+    probe = {
+        "exit_ip": (ip_override or "").strip(),
+        "exit_ipv4": "",
+        "proxy_connected": False,
+        "proxy_err": "",
+        "latency_ms": 0,
+        "ping0_geo_ok": False,
+        "ping0_loc": "",
+        "ping0_asn": "",
+        "ping0_org": "",
+        "ippure_ok": False,
+        "ippure_fraud": -1,
+        "ippure_res": False,
+        "ippure_broad": False,
+    }
+
+    if node_spec:
+        resolved = resolve_node_spec(node_spec)
+        links = split_nodes(resolved)
+        if links:
+            node_link = links[0]
+        if node_link:
+            try:
+                ob = dict(build_outbound(node_link))
+                node_type = ob.get("type") or ""
+                server = ob.get("server") or ""
+                server_port = int(ob.get("server_port") or 0)
+                if "type=xhttp" in node_link.lower():
+                    probe["proxy_err"] = "xhttp 暂不支持内置测出"
+                else:
+                    kind, exe = ensure_core(quiet=True)
+                    if kind == "sing-box":
+                        wd = tempfile.mkdtemp(prefix="kz_ipchk_")
+                        try:
+                            ob["tag"] = "proxy"
+                            port = _free_port()
+                            cfg = {
+                                "log": {"level": "error"},
+                                "inbounds": [{"type": "socks", "tag": "socks-in",
+                                              "listen": "127.0.0.1", "listen_port": port}],
+                                "outbounds": [ob, {"type": "direct", "tag": "direct"}],
+                                "route": {"final": "proxy"},
+                            }
+                            cfg_p = os.path.join(wd, "check.json")
+                            with open(cfg_p, "w", encoding="utf-8") as f:
+                                json.dump(cfg, f)
+                            ok_chk, err_chk = _singbox_check_cfg(exe, cfg_p)
+                            if not ok_chk:
+                                probe["proxy_err"] = "sing-box 配置校验失败: " + (err_chk or "")[:120]
+                            else:
+                                proc = subprocess.Popen(
+                                    [exe, "run", "-c", cfg_p],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=NO_WINDOW,
+                                )
+                                try:
+                                    ready = False
+                                    for _ in range(25):
+                                        if proc.poll() is not None:
+                                            break
+                                        if _tcp_listening("127.0.0.1", port, timeout=0.2):
+                                            ready = True
+                                            break
+                                        time.sleep(0.1)
+                                    if ready:
+                                        probe = _probe_socks_exit_info("socks5://127.0.0.1:%d" % port, timeout=6)
+                                    else:
+                                        probe["proxy_err"] = "临时代理核心启动超时"
+                                finally:
+                                    try:
+                                        proc.terminate()
+                                        proc.wait(timeout=3)
+                                    except Exception:
+                                        try:
+                                            proc.kill()
+                                        except Exception:
+                                            pass
+                        finally:
+                            shutil.rmtree(wd, ignore_errors=True)
+                    else:
+                        probe["proxy_err"] = "需要 sing-box 内核"
+            except Exception as e:  # noqa: BLE001
+                probe["proxy_err"] = str(e)
+
+    exit_ip = probe["exit_ip"] or _resolve_server_ip(server)
+    if not exit_ip:
+        raise RuntimeError("未能获取节点出口 IP 或接入 IP：" + (probe["proxy_err"] or "未知错误"))
+
+    raw = _query_ip_intel(exit_ip)
+    return _build_ip_purity_report(exit_ip, probe, raw, node_type=node_type, server=server, server_port=server_port)
+
+
+def batch_ipcheck(links, workers=16):
+    """单进程 sing-box 多端口路由 + 多线程并发批量检测，流式逐行输出 NDJSON。"""
+    if not links:
+        return 0
+    workers = max(1, min(int(workers or 16), 48))
+    kind, exe = ensure_core(quiet=True)
+    if kind != "sing-box":
+        print(json.dumps({"error": "批量并发检测需要 sing-box 内核"}, ensure_ascii=True), file=sys.stderr)
+        return 1
+
+    intel_lock = threading.Lock()
+    intel_cache = {}
+    intel_events = {}
+    print_lock = threading.Lock()
+
+    def get_intel_cached(ip_addr):
+        with intel_lock:
+            if ip_addr in intel_cache:
+                return intel_cache[ip_addr]
+            ev = intel_events.get(ip_addr)
+            is_owner = ev is None
+            if is_owner:
+                ev = threading.Event()
+                intel_events[ip_addr] = ev
+        if is_owner:
+            try:
+                res = _query_ip_intel(ip_addr)
+                with intel_lock:
+                    intel_cache[ip_addr] = res
+                    intel_events.pop(ip_addr, None)
+                return res
+            finally:
+                ev.set()
+        ev.wait(timeout=15)
+        with intel_lock:
+            return intel_cache.get(ip_addr) or {}
+
+    def emit(obj):
+        line = json.dumps(obj, ensure_ascii=True)
+        with print_lock:
+            print(line, flush=True)
+
+    wd = tempfile.mkdtemp(prefix="kz_ipbatch_")
+    try:
+        chunk_size = 50
+        for c_start in range(0, len(links), chunk_size):
+            chunk = links[c_start:c_start + chunk_size]
+            parsed = []
+            for offset, raw_lk in enumerate(chunk):
+                idx = c_start + offset
+                lk = (raw_lk or "").strip()
+                if not lk:
+                    continue
+                if "type=xhttp" in lk.lower():
+                    emit({"idx": idx, "link": lk, "ok": False, "error": "xhttp 暂不支持"})
+                    continue
+                try:
+                    ob = dict(build_outbound(lk))
+                    parsed.append((idx, lk, ob))
+                except Exception as e:  # noqa: BLE001
+                    emit({"idx": idx, "link": lk, "ok": False, "error": str(e)})
+
+            if not parsed:
+                continue
+
+            # 校验出站配置，剔除损坏单条，确保单进程多路由整块启动不失败
+            def build_cfg(entries, ports):
+                inbs, obs, rules = [], [], []
+                for (i_idx, _lk, i_ob), p in zip(entries, ports):
+                    c = dict(i_ob)
+                    in_tag = "in-%d" % i_idx
+                    out_tag = "n-%d" % i_idx
+                    c["tag"] = out_tag
+                    inbs.append({"type": "socks", "tag": in_tag, "listen": "127.0.0.1", "listen_port": p})
+                    obs.append(c)
+                    rules.append({"inbound": [in_tag], "outbound": out_tag})
+                obs.append({"type": "direct", "tag": "direct"})
+                return {"log": {"level": "error"}, "inbounds": inbs, "outbounds": obs,
+                        "route": {"rules": rules, "final": "direct"}}
+
+            ports = _alloc_free_ports(len(parsed))
+            cfg_p = os.path.join(wd, "batch.json")
+            with open(cfg_p, "w", encoding="utf-8") as f:
+                json.dump(build_cfg(parsed, ports), f)
+
+            ok_chk, _ = _singbox_check_cfg(exe, cfg_p)
+            if not ok_chk:
+                clean = []
+                for idx, lk, ob in parsed:
+                    p1 = os.path.join(wd, "one.json")
+                    c = dict(ob)
+                    c["tag"] = "test"
+                    with open(p1, "w", encoding="utf-8") as f:
+                        json.dump({"log": {"level": "error"}, "outbounds": [c]}, f)
+                    ok1, err1 = _singbox_check_cfg(exe, p1)
+                    if ok1:
+                        clean.append((idx, lk, ob))
+                    else:
+                        emit({"idx": idx, "link": lk, "ok": False, "error": "配置不支持: " + (err1 or "")[:80]})
+                parsed = clean
+                if not parsed:
+                    continue
+                ports = _alloc_free_ports(len(parsed))
+                with open(cfg_p, "w", encoding="utf-8") as f:
+                    json.dump(build_cfg(parsed, ports), f)
+
+            proc = subprocess.Popen(
+                [exe, "run", "-c", cfg_p],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
+            )
+            try:
+                ready = False
+                for _ in range(30):
+                    if proc.poll() is not None:
+                        break
+                    if all(_tcp_listening("127.0.0.1", p, timeout=0.1) for p in ports[:min(3, len(ports))]):
+                        ready = True
+                        break
+                    time.sleep(0.1)
+                # 等待剩余端口绑定就绪
+                if ready:
+                    time.sleep(0.15)
+                if not ready:
+                    for idx, lk, ob in parsed:
+                        emit({"idx": idx, "link": lk, "ok": False, "error": "批量代理启动超时"})
+                    continue
+
+                def run_one(pair):
+                    (idx, lk, ob), port = pair
+                    node_type = ob.get("type") or ""
+                    server = ob.get("server") or ""
+                    server_port = int(ob.get("server_port") or 0)
+                    try:
+                        probe = _probe_socks_exit_info("socks5://127.0.0.1:%d" % port, timeout=6)
+                        exit_ip = probe["exit_ip"] or _resolve_server_ip(server)
+                        if not exit_ip:
+                            emit({"idx": idx, "link": lk, "ok": False,
+                                  "error": probe["proxy_err"] or "无法获取出口 IP"})
+                            return
+                        raw = get_intel_cached(exit_ip)
+                        rep = _build_ip_purity_report(
+                            exit_ip, probe, raw,
+                            node_type=node_type, server=server, server_port=server_port,
+                        )
+                        emit({"idx": idx, "link": lk, "ok": True, "report": rep})
+                    except Exception as e:  # noqa: BLE001
+                        emit({"idx": idx, "link": lk, "ok": False, "error": str(e)})
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+                    list(ex.map(run_one, zip(parsed, ports)))
+            finally:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+    finally:
+        shutil.rmtree(wd, ignore_errors=True)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2487,6 +2709,9 @@ def main():
     p6.add_argument("--node", default="")
     p6.add_argument("--ip", default="")
     p6.add_argument("--json", action="store_true")
+    p7 = sub.add_parser("ipcheck-batch")
+    p7.add_argument("--file", required=True)
+    p7.add_argument("--workers", type=int, default=16)
     a = ap.parse_args()
 
     try:
@@ -2628,6 +2853,13 @@ def main():
                 print("\n节点池（可直接粘进「节点/节点池」框）：")
                 print("|".join(nodes))
             return 0
+        if a.cmd == "ipcheck-batch":
+            with open(a.file, encoding="utf-8-sig") as f:
+                links = json.load(f)
+            if not isinstance(links, list):
+                print("ERROR: 节点列表文件必须是 JSON 数组", file=sys.stderr)
+                return 1
+            return batch_ipcheck([str(x) for x in links], workers=a.workers)
         if a.cmd == "ipcheck":
             rep = inspect_node_ip_purity(node_spec=a.node, ip_override=a.ip)
             if a.json:

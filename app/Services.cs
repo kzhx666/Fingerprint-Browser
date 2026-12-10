@@ -460,6 +460,40 @@ public static class Py
             return (-1, "", e.Message);
         }
     }
+
+    /// <summary>流式逐行读取 python 标准输出（用于批量并发 IP 检测实时更新 UI）。</summary>
+    public static async Task<int> StreamLinesAsync(
+        string script, CancellationToken ct, Action<string> onLine, params string[] args)
+    {
+        var psi = MakePsi(script, args);
+        try
+        {
+            using var p = Process.Start(psi)!;
+            using var reg = ct.Register(() =>
+            {
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            });
+            var seTask = p.StandardError.ReadToEndAsync(ct);
+            while (!ct.IsCancellationRequested)
+            {
+                var line = await p.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
+                if (line == null) break;
+                if (line.Length > 0) onLine(line);
+            }
+            await p.WaitForExitAsync(ct).ConfigureAwait(false);
+            try { await seTask.ConfigureAwait(false); } catch { }
+            return p.HasExited ? p.ExitCode : -1;
+        }
+        catch (OperationCanceledException)
+        {
+            try { /* process killed by registration */ } catch { }
+            return -2;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
 }
 
 public static class Fingerprint

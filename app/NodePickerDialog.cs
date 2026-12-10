@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -267,15 +268,29 @@ public static class NodePickerDialog
             suppressToggle = false;
             UpdateCount();
         }));
+        var cmbWorkers = new ComboBox
+        {
+            Style = Application.Current.Resources["Combo"] as Style,
+            ItemContainerStyle = Application.Current.Resources["ComboItem"] as Style,
+            Height = 30,
+            Width = 86,
+            Margin = new Thickness(6, 0, 0, 0),
+            ToolTip = "批量检测并发线程数（越多越快，默认 16 线程）"
+        };
+        foreach (var wLbl in new[] { "8 线程", "16 线程", "24 线程", "32 线程" })
+            cmbWorkers.Items.Add(wLbl);
+        cmbWorkers.SelectedIndex = 1;
+
         btnBatchCheck = new Button
         {
             Content = selectedSet.Count > 0 ? $"一键检测已选 ({selectedSet.Count})" : "一键检测已选",
             Style = Application.Current.Resources["BtnSubtle"] as Style,
             Padding = new Thickness(12, 6, 12, 6),
             Margin = new Thickness(6, 0, 0, 0),
-            ToolTip = "并发探测所有已勾选节点的真实出口 IP 与纯净度（复用缓存；若均已检测则全量重测）"
+            ToolTip = "单进程多端口并发探测所有已勾选节点的真实出口 IP 与纯净度（复用缓存；若均已检测则全量重测）"
         };
         leftTools.Children.Add(countLabel);
+        leftTools.Children.Add(cmbWorkers);
         leftTools.Children.Add(btnBatchCheck);
         footBar.Children.Add(leftTools);
 
@@ -757,7 +772,7 @@ public static class NodePickerDialog
             {
                 // 轻微防抖：用户连续快速点选时只执行最后一次
                 if (!forceRefresh)
-                    await Task.Delay(250, cts.Token);
+                    await Task.Delay(80, cts.Token);
 
                 var (rc, so, se) = await Py.RunAsync(Paths.NodeProxy, cts.Token, "ipcheck", "--node", node.link, "--json");
                 if (cts.Token.IsCancellationRequested || activeNode != node) return;
@@ -971,6 +986,7 @@ public static class NodePickerDialog
             var uncached = picked.Where(n => n.ipInfo == null || string.IsNullOrWhiteSpace(n.ipInfo.ip)).ToList();
             var targets = uncached.Count > 0 ? uncached : picked;
             int cachedSkipped = picked.Count - targets.Count;
+            int workers = cmbWorkers.SelectedIndex switch { 0 => 8, 2 => 24, 3 => 32, _ => 16 };
 
             inspectCts?.Cancel();
             inspectCts?.Dispose();
@@ -978,30 +994,37 @@ public static class NodePickerDialog
 
             var cts = new CancellationTokenSource();
             batchCts = cts;
+            cmbWorkers.IsEnabled = false;
             int done = 0, okCnt = 0, failCnt = 0;
             int total = targets.Count;
             btnBatchCheck.Content = $"停止检测 (0/{total})";
             inspectStatus.Text = cachedSkipped > 0
-                ? $"批量检测 {total} 个节点（跳过已缓存 {cachedSkipped} 个）…"
-                : $"批量检测 {total} 个节点（并发 3 路）…";
+                ? $"批量 {workers} 线程并发检测 {total} 个节点（跳过已缓存 {cachedSkipped} 个）…"
+                : $"批量 {workers} 线程并发检测 {total} 个节点 …";
 
+            var tmpFile = Path.Combine(Path.GetTempPath(), $"kz_ipbatch_{Environment.ProcessId}_{Guid.NewGuid():N}.json");
             try
             {
-                using var sem = new SemaphoreSlim(3);
-                var tasks = targets.Select(async node =>
+                File.WriteAllText(tmpFile, JsonSerializer.Serialize(targets.Select(n => n.link).ToList()), System.Text.Encoding.UTF8);
+
+                await Py.StreamLinesAsync(Paths.NodeProxy, cts.Token, line =>
                 {
-                    await sem.WaitAsync(cts.Token);
+                    if (!line.StartsWith("{")) return;
                     try
                     {
-                        var (rc, so, _) = await Py.RunAsync(Paths.NodeProxy, cts.Token, "ipcheck", "--node", node.link, "--json");
+                        using var doc = JsonDocument.Parse(line);
+                        var rootEl = doc.RootElement;
+                        int idx = rootEl.TryGetProperty("idx", out var idxEl) ? idxEl.GetInt32() : -1;
+                        bool okItem = rootEl.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
                         IpPurityReport? rep = null;
-                        if (rc == 0 && !string.IsNullOrWhiteSpace(so))
-                            rep = JsonSerializer.Deserialize<IpPurityReport>(so.Trim(), Json.Loose);
+                        if (okItem && rootEl.TryGetProperty("report", out var repEl))
+                            rep = JsonSerializer.Deserialize<IpPurityReport>(repEl.GetRawText(), Json.Loose);
 
-                        await win.Dispatcher.InvokeAsync(() =>
+                        var node = (idx >= 0 && idx < targets.Count) ? targets[idx] : null;
+                        win.Dispatcher.InvokeAsync(() =>
                         {
                             done++;
-                            if (rep != null && !string.IsNullOrWhiteSpace(rep.ip))
+                            if (node != null && rep != null && !string.IsNullOrWhiteSpace(rep.ip))
                             {
                                 okCnt++;
                                 node.ipInfo = rep;
@@ -1018,18 +1041,13 @@ public static class NodePickerDialog
                                 failCnt++;
                             }
                             btnBatchCheck.Content = $"停止检测 ({done}/{total})";
-                            inspectStatus.Text = $"批量检测中：{done}/{total}（成功 {okCnt} · 失败 {failCnt}）";
+                            inspectStatus.Text = $"批量 {workers} 线程检测中：{done}/{total}（成功 {okCnt} · 失败 {failCnt}）";
                         });
-                        if (done % 4 == 0)
+                        if (done % 8 == 0)
                             _ = Task.Run(() => { try { Store.SaveNodes(nodes); } catch { } });
                     }
-                    finally
-                    {
-                        sem.Release();
-                    }
-                }).ToList();
-
-                await Task.WhenAll(tasks);
+                    catch { }
+                }, "ipcheck-batch", "--file", tmpFile, "--workers", workers.ToString());
             }
             catch (OperationCanceledException)
             {
@@ -1037,11 +1055,13 @@ public static class NodePickerDialog
             }
             finally
             {
+                try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
                 _ = Task.Run(() => { try { Store.SaveNodes(nodes); } catch { } });
                 bool wasCancelled = cts.IsCancellationRequested;
                 cts.Dispose();
                 batchCts = null;
                 btnBatchCheck.IsEnabled = true;
+                cmbWorkers.IsEnabled = true;
                 UpdateCount();
                 if (wasCancelled)
                 {

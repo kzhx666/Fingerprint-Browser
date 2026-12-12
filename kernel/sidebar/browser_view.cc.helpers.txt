@@ -59,21 +59,109 @@ void RemoveKzSite(Profile* profile, const std::string& site_url) {
   SaveKzSites(profile, sites);
 }
 
+constexpr int kKzSiteButtonId = 0x4B5A5349;
+constexpr int kKzAddSiteButtonId = 0x4B5A4144;
+
 class KzSiteButton : public views::LabelButton,
                      public views::ContextMenuController,
                      public ui::SimpleMenuModel::Delegate {
  public:
-  KzSiteButton(PressedCallback on_click,
+  KzSiteButton(Profile* profile,
+               std::string site_name,
+               std::string site_url,
+               PressedCallback on_click,
                base::RepeatingClosure on_edit,
                base::RepeatingClosure on_remove)
       : views::LabelButton(std::move(on_click), std::u16string()),
+        profile_(profile),
+        site_name_(std::move(site_name)),
+        site_url_(std::move(site_url)),
         on_edit_(std::move(on_edit)),
         on_remove_(std::move(on_remove)) {
+    SetID(kKzSiteButtonId);
     set_context_menu_controller(this);
   }
   KzSiteButton(const KzSiteButton&) = delete;
   KzSiteButton& operator=(const KzSiteButton&) = delete;
   ~KzSiteButton() override = default;
+
+  const std::string& site_name() const { return site_name_; }
+  const std::string& site_url() const { return site_url_; }
+
+  bool OnMousePressed(const ui::MouseEvent& event) override {
+    if (event.IsOnlyLeftMouseButton()) {
+      gfx::Point sp = event.location();
+      views::View::ConvertPointToScreen(this, &sp);
+      press_screen_y_ = sp.y();
+      drag_moved_ = false;
+    }
+    return views::LabelButton::OnMousePressed(event);
+  }
+
+  bool OnMouseDragged(const ui::MouseEvent& event) override {
+    if (!event.IsLeftMouseButton() || !parent()) {
+      return views::LabelButton::OnMouseDragged(event);
+    }
+    gfx::Point sp = event.location();
+    views::View::ConvertPointToScreen(this, &sp);
+    const int cur_y = sp.y();
+    const int dy = cur_y - press_screen_y_;
+    if (!drag_moved_) {
+      if (dy > -6 && dy < 6) {
+        return views::LabelButton::OnMouseDragged(event);
+      }
+      drag_moved_ = true;
+      SetBackground(views::CreateRoundedRectBackground(
+          ui::ColorVariant(SkColorSetARGB(72, 79, 125, 255)), 6.0f));
+      SetState(views::Button::STATE_HOVERED);
+    }
+
+    auto [first_idx, last_idx, my_idx] = SiteRangeAndIndex();
+    if (my_idx == std::string::npos) {
+      return true;
+    }
+    bool swapped = false;
+    while (my_idx > first_idx) {
+      const int prev_cy =
+          parent()->children()[my_idx - 1]->GetBoundsInScreen().CenterPoint().y();
+      if (cur_y >= prev_cy) {
+        break;
+      }
+      parent()->ReorderChildView(this, my_idx - 1);
+      --my_idx;
+      swapped = true;
+    }
+    while (my_idx < last_idx) {
+      const int next_cy =
+          parent()->children()[my_idx + 1]->GetBoundsInScreen().CenterPoint().y();
+      if (cur_y <= next_cy) {
+        break;
+      }
+      parent()->ReorderChildView(this, my_idx + 1);
+      ++my_idx;
+      swapped = true;
+    }
+    if (swapped) {
+      parent()->DeprecatedLayoutImmediately();
+    }
+    return true;
+  }
+
+  void OnMouseReleased(const ui::MouseEvent& event) override {
+    if (drag_moved_) {
+      FinishDrag();
+      views::LabelButton::OnMouseCaptureLost();
+      return;
+    }
+    views::LabelButton::OnMouseReleased(event);
+  }
+
+  void OnMouseCaptureLost() override {
+    if (drag_moved_) {
+      FinishDrag();
+    }
+    views::LabelButton::OnMouseCaptureLost();
+  }
 
   void ShowContextMenuForViewImpl(
       views::View* source,
@@ -82,6 +170,9 @@ class KzSiteButton : public views::LabelButton,
     menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
     menu_model_->AddItem(1, u"\u7F16\u8F91\u7AD9\u70B9");
     menu_model_->AddItem(2, u"\u4ECE\u4FA7\u8FB9\u680F\u79FB\u9664");
+    menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
+    menu_model_->AddItem(3, u"\u4E0A\u79FB\u4E00\u4F4D");
+    menu_model_->AddItem(4, u"\u4E0B\u79FB\u4E00\u4F4D");
     menu_runner_ = std::make_unique<views::MenuRunner>(
         menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
     menu_runner_->RunMenuAt(GetWidget(), nullptr,
@@ -89,15 +180,97 @@ class KzSiteButton : public views::LabelButton,
                             views::MenuAnchorPosition::kTopRight, source_type);
   }
 
+  bool IsCommandIdEnabled(int command_id) const override {
+    if (command_id == 3 || command_id == 4) {
+      auto [first_idx, last_idx, my_idx] = SiteRangeAndIndex();
+      if (my_idx == std::string::npos) {
+        return false;
+      }
+      return command_id == 3 ? (my_idx > first_idx) : (my_idx < last_idx);
+    }
+    return true;
+  }
+
   void ExecuteCommand(int command_id, int event_flags) override {
     if (command_id == 1 && on_edit_) {
       on_edit_.Run();
     } else if (command_id == 2 && on_remove_) {
       on_remove_.Run();
+    } else if (command_id == 3) {
+      MoveBy(-1);
+    } else if (command_id == 4) {
+      MoveBy(1);
     }
   }
 
  private:
+  struct RangeInfo {
+    size_t first = std::string::npos;
+    size_t last = std::string::npos;
+    size_t self = std::string::npos;
+  };
+
+  RangeInfo SiteRangeAndIndex() const {
+    RangeInfo info;
+    if (!parent()) {
+      return info;
+    }
+    const auto& children = parent()->children();
+    for (size_t i = 0; i < children.size(); ++i) {
+      if (children[i]->GetID() == kKzSiteButtonId) {
+        if (info.first == std::string::npos) {
+          info.first = i;
+        }
+        info.last = i;
+        if (children[i] == this) {
+          info.self = i;
+        }
+      }
+    }
+    return info;
+  }
+
+  void MoveBy(int delta) {
+    auto [first_idx, last_idx, my_idx] = SiteRangeAndIndex();
+    if (!parent() || my_idx == std::string::npos) {
+      return;
+    }
+    if (delta < 0 && my_idx > first_idx) {
+      parent()->ReorderChildView(this, my_idx - 1);
+      parent()->DeprecatedLayoutImmediately();
+      PersistOrder();
+    } else if (delta > 0 && my_idx < last_idx) {
+      parent()->ReorderChildView(this, my_idx + 1);
+      parent()->DeprecatedLayoutImmediately();
+      PersistOrder();
+    }
+  }
+
+  void FinishDrag() {
+    drag_moved_ = false;
+    SetBackground(nullptr);
+    PersistOrder();
+  }
+
+  void PersistOrder() {
+    if (!profile_ || !parent()) {
+      return;
+    }
+    std::vector<std::pair<std::string, std::string>> sites;
+    for (views::View* child : parent()->children()) {
+      if (child->GetID() == kKzSiteButtonId) {
+        auto* btn = static_cast<KzSiteButton*>(child);
+        sites.emplace_back(btn->site_name(), btn->site_url());
+      }
+    }
+    SaveKzSites(profile_, sites);
+  }
+
+  raw_ptr<Profile> profile_ = nullptr;
+  std::string site_name_;
+  std::string site_url_;
+  int press_screen_y_ = 0;
+  bool drag_moved_ = false;
   base::RepeatingClosure on_edit_;
   base::RepeatingClosure on_remove_;
   std::unique_ptr<ui::SimpleMenuModel> menu_model_;

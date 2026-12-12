@@ -112,6 +112,7 @@
             },
             base::Unretained(this)),
         std::u16string()));
+    add_site->SetID(kKzAddSiteButtonId);
     add_site->SetImageModel(views::Button::STATE_NORMAL,
                             ui::ImageModel::FromVectorIcon(
                                 kAddIcon, ui::kColorIcon, 18));

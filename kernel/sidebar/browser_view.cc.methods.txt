@@ -21,6 +21,7 @@ void BrowserView::KzAddSiteButton(views::View* dock,
   // first and fill the pointer in afterwards.
   auto btn_slot = std::make_shared<views::View*>(nullptr);
   std::unique_ptr<views::View> btn_owned = std::make_unique<KzSiteButton>(
+      GetProfile(), name, url,
       base::BindRepeating(&BrowserView::KzOpenSiteUrl, base::Unretained(this),
                           url),
       base::BindRepeating(
@@ -57,14 +58,21 @@ void BrowserView::KzAddSiteButton(views::View* dock,
                     base::Unretained(dock_view), base::Unretained(button)));
           },
           base::Unretained(this), btn_slot, dock, url));
-  auto* btn = dock->AddChildView(std::move(btn_owned));
+  size_t insert_at = dock->children().size();
+  for (size_t i = 0; i < dock->children().size(); ++i) {
+    if (dock->children()[i]->GetID() == kKzAddSiteButtonId) {
+      insert_at = i;
+      break;
+    }
+  }
+  auto* btn = dock->AddChildViewAt(std::move(btn_owned), insert_at);
   *btn_slot = btn;
   auto* label_btn = static_cast<views::LabelButton*>(btn);
   label_btn->SetImageModel(views::Button::STATE_NORMAL,
                            ui::ImageModel::FromVectorIcon(
                                kGlobeIcon, ui::kColorIcon, 18));
   label_btn->SetPreferredSize(gfx::Size(36, 32));
-  label_btn->SetTooltipText(base::UTF8ToUTF16(name));
+  label_btn->SetTooltipText(base::UTF8ToUTF16(name) + u" (\u6309\u4F4F\u4E0A\u4E0B\u62D6\u52A8\u53EF\u6392\u5E8F)");
   KzApplyFavicon(this, label_btn, &kz_favicon_tracker_, GURL(url));
 }
 

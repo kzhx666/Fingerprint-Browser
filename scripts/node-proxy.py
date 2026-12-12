@@ -1723,7 +1723,17 @@ def _wait_socks_listen(proc, port, kind, log_path):
         try:
             s.connect(("127.0.0.1", port))
             s.close()
+            time.sleep(0.06)
+            if proc.poll() is not None:
+                tail = ""
+                try:
+                    tail = open(log_path, encoding="utf-8", errors="replace").read()[-400:]
+                except Exception:
+                    pass
+                raise RuntimeError("%s 启动失败（端口 %d 可能被占用）：%s" % (kind, port, tail))
             return
+        except RuntimeError:
+            raise
         except Exception:
             time.sleep(0.2)
         finally:
@@ -1737,6 +1747,8 @@ def _wait_socks_listen(proc, port, kind, log_path):
 def _start_core_cfg(workdir, kind, exe, obs_or_ob, port, clash_port=0, quiet=False):
     os.makedirs(workdir, exist_ok=True)
     stop(workdir, quiet=True)
+    if _tcp_listening("127.0.0.1", port):
+        raise RuntimeError("本地端口 %d 已被其他代理占用" % port)
     if kind == "sing-box":
         cfg = write_singbox(workdir, obs_or_ob, port, clash_port=clash_port)
         cmd = [exe, "run", "-c", cfg]

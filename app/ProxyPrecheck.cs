@@ -17,6 +17,35 @@ namespace KZManager;
 /// </summary>
 public static class ProxyPrecheck
 {
+    static readonly object _exitFileLock = new();
+    static readonly object _probePortLock = new();
+    static readonly System.Collections.Generic.HashSet<int> _inFlightProbePorts = new();
+
+    static int AllocExclusiveProbePort()
+    {
+        for (int attempt = 0; attempt < 32; attempt++)
+        {
+            int port;
+            using (var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            }
+            lock (_probePortLock)
+            {
+                if (_inFlightProbePorts.Add(port))
+                    return port;
+            }
+        }
+        throw new InvalidOperationException("无法分配可用的本地临时探测端口");
+    }
+
+    static void ReleaseProbePort(int port)
+    {
+        lock (_probePortLock)
+            _inFlightProbePorts.Remove(port);
+    }
+
     public sealed class Result
     {
         public bool Ok;
@@ -192,18 +221,21 @@ public static class ProxyPrecheck
         try
         {
             var path = Path.Combine(Paths.Root, "_exit-status.json");
-            var all = LoadAll();
             var geoStr = (r.Latitude != 0 || r.Longitude != 0)
                 ? string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F4},{1:F4},30", r.Latitude, r.Longitude)
                 : "";
-            all[instanceName] = new ExitRecord {
-                ip = "", country = r.Country, region = r.Region,
-                city = r.City, timezone = r.Timezone, geo = geoStr,
-                declared = r.DeclaredRegion, verdict = r.RegionVerdict, note = r.RegionNote,
-                at = DateTime.Now.ToString("MM-dd HH:mm")
-            };
             var opts = new JsonSerializerOptions { WriteIndented = true };
-            File.WriteAllText(path, JsonSerializer.Serialize(all, opts));
+            lock (_exitFileLock)
+            {
+                var all = LoadAllUnlocked();
+                all[instanceName] = new ExitRecord {
+                    ip = "", country = r.Country, region = r.Region,
+                    city = r.City, timezone = r.Timezone, geo = geoStr,
+                    declared = r.DeclaredRegion, verdict = r.RegionVerdict, note = r.RegionNote,
+                    at = DateTime.Now.ToString("MM-dd HH:mm")
+                };
+                File.WriteAllText(path, JsonSerializer.Serialize(all, opts));
+            }
         }
         catch { }   // 状态文件写失败不影响启动
     }
@@ -222,7 +254,7 @@ public static class ProxyPrecheck
         public string at { get; set; } = "";
     }
 
-    public static Dictionary<string, ExitRecord> LoadAll()
+    static Dictionary<string, ExitRecord> LoadAllUnlocked()
     {
         try
         {
@@ -232,6 +264,11 @@ public static class ProxyPrecheck
                        File.ReadAllText(path)) ?? new();
         }
         catch { return new(); }
+    }
+
+    public static Dictionary<string, ExitRecord> LoadAll()
+    {
+        lock (_exitFileLock) return LoadAllUnlocked();
     }
 
     /// <summary>给界面用的一行摘要：US ✓ / HK ⚠ / 未检。</summary>
@@ -385,9 +422,44 @@ public static class ProxyPrecheck
                                      "{0:F4},{1:F4},30", pre.Latitude, pre.Longitude);
     }
 
-    /// <summary>探测实例真实节点/代理的出口 IP、国家、时区与坐标（支持 node 池与传统 proxy）。</summary>
+    /// <summary>探测实例真实节点/代理的出口 IP、国家、时区与坐标（优先匹配 Launcher 实际生效的 node 池，其次才是传统 proxy）。</summary>
     public static Result ProbeProfileExit(string instanceName, Profile p, Action<string>? say = null)
     {
+        if (!string.IsNullOrWhiteSpace(p.node))
+        {
+            var spec = p.node.Trim();
+            if (spec.Split('|', StringSplitOptions.RemoveEmptyEntries).Any(s => !s.Trim().Contains("://")))
+            {
+                var (_, rSo, _) = Py.Run(Paths.NodeProxy, "resolve", "--spec", spec);
+                if (rSo.Contains("://")) spec = rSo.Trim();
+            }
+
+            var workdir = Path.Combine(Path.GetTempPath(),
+                $"kz_probe_{Environment.ProcessId}_{Environment.CurrentManagedThreadId}_{DateTime.UtcNow.Ticks}");
+            Directory.CreateDirectory(workdir);
+            int tempPort = AllocExclusiveProbePort();
+            say?.Invoke("正在连接节点并探测真实出口 IP …");
+            try
+            {
+                var (rc, so, se) = Py.Run(Paths.NodeProxy, "start", "--node", spec,
+                                          "--port", tempPort.ToString(), "--workdir", workdir);
+                if (rc != 0)
+                    return new Result { Ok = false, Error = $"节点启动失败：{(so + " " + se).Trim()}" };
+                var r = Check($"--proxy-server=socks5://127.0.0.1:{tempPort}", say);
+                if (r.Ok && !string.IsNullOrEmpty(instanceName))
+                {
+                    CompareRegion(r, instanceName, p.timezone, p.region);
+                    Save(instanceName, r);
+                }
+                return r;
+            }
+            finally
+            {
+                try { Py.Run(Paths.NodeProxy, "stop", "--workdir", workdir); } catch { }
+                ReleaseProbePort(tempPort);
+                try { Directory.Delete(workdir, true); } catch { }
+            }
+        }
         if (!string.IsNullOrWhiteSpace(p.proxy))
         {
             var r = Check("--proxy-server=" + p.proxy.Trim(), say);
@@ -398,41 +470,7 @@ public static class ProxyPrecheck
             }
             return r;
         }
-        if (string.IsNullOrWhiteSpace(p.node))
-        {
-            return new Result { Ok = false, Error = "未配置节点或代理" };
-        }
-
-        var spec = p.node.Trim();
-        if (spec.Split('|', StringSplitOptions.RemoveEmptyEntries).Any(s => !s.Trim().Contains("://")))
-        {
-            var (_, rSo, _) = Py.Run(Paths.NodeProxy, "resolve", "--spec", spec);
-            if (rSo.Contains("://")) spec = rSo.Trim();
-        }
-
-        var workdir = Path.Combine(Path.GetTempPath(), "kz_probe_" + Environment.ProcessId + "_" + Environment.TickCount64);
-        Directory.CreateDirectory(workdir);
-        int tempPort = 11260 + (Environment.ProcessId % 60);
-        say?.Invoke("正在连接节点并探测真实出口 IP …");
-        var (rc, so, se) = Py.Run(Paths.NodeProxy, "start", "--node", spec,
-                                  "--port", tempPort.ToString(), "--workdir", workdir);
-        try
-        {
-            if (rc != 0)
-                return new Result { Ok = false, Error = $"节点启动失败：{(so + " " + se).Trim()}" };
-            var r = Check($"--proxy-server=socks5://127.0.0.1:{tempPort}", say);
-            if (r.Ok && !string.IsNullOrEmpty(instanceName))
-            {
-                CompareRegion(r, instanceName, p.timezone, p.region);
-                Save(instanceName, r);
-            }
-            return r;
-        }
-        finally
-        {
-            Py.Run(Paths.NodeProxy, "stop", "--workdir", workdir);
-            try { Directory.Delete(workdir, true); } catch { }
-        }
+        return new Result { Ok = false, Error = "未配置节点或代理" };
     }
 
     /// <summary>配置地区变更后，同步更新 _exit-status.json 缓存中的声明地区与匹配标记（例如 KR ⚠ -> KR ✓）。</summary>
@@ -442,21 +480,24 @@ public static class ProxyPrecheck
         try
         {
             var path = Path.Combine(Paths.Root, "_exit-status.json");
-            var all = LoadAll();
-            if (!all.TryGetValue(instanceName, out var rec) || string.IsNullOrEmpty(rec.country)) return;
-            var dec = InferDeclared(instanceName, p.timezone, p.region);
-            rec.declared = dec;
-            if (!string.IsNullOrEmpty(dec) && string.Equals(dec, rec.country, StringComparison.OrdinalIgnoreCase))
+            lock (_exitFileLock)
             {
-                rec.verdict = "match";
-                rec.note = $"地区一致：声明 {dec} / 出口 {rec.country}";
+                var all = LoadAllUnlocked();
+                if (!all.TryGetValue(instanceName, out var rec) || string.IsNullOrEmpty(rec.country)) return;
+                var dec = InferDeclared(instanceName, p.timezone, p.region);
+                rec.declared = dec;
+                if (!string.IsNullOrEmpty(dec) && string.Equals(dec, rec.country, StringComparison.OrdinalIgnoreCase))
+                {
+                    rec.verdict = "match";
+                    rec.note = $"地区一致：声明 {dec} / 出口 {rec.country}";
+                }
+                else if (!string.IsNullOrEmpty(dec))
+                {
+                    rec.verdict = "mismatch";
+                    rec.note = $"地区不符：声明 {dec}，但出口 {rec.country}";
+                }
+                File.WriteAllText(path, JsonSerializer.Serialize(all, new JsonSerializerOptions { WriteIndented = true }));
             }
-            else if (!string.IsNullOrEmpty(dec))
-            {
-                rec.verdict = "mismatch";
-                rec.note = $"地区不符：声明 {dec}，但出口 {rec.country}";
-            }
-            File.WriteAllText(path, JsonSerializer.Serialize(all, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
     }
